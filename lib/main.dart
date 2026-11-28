@@ -1,16 +1,19 @@
 
 import 'package:flutter/material.dart';
+
 import 'screens/home_screen.dart';
-import 'screens/create_screen.dart';
+import 'screens/accounts_screen.dart';
+import 'screens/activity_screen.dart';
+import 'screens/settings_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const PrimeNetApp());
 }
 
-const Color primeBlue = Color(0xFF168BFF);
+const Color primeBlue = Color(0xFF168CFF);
 const Color primeCyan = Color(0xFF00C8FF);
-const Color primeNavy = Color(0xFF050918);
+const Color primeNavy = Color(0xFF071224);
 
 class PrimeNetApp extends StatefulWidget {
   const PrimeNetApp({super.key});
@@ -34,7 +37,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         colorScheme: const ColorScheme.dark(
           primary: primeBlue,
           secondary: primeCyan,
-          surface: Color(0xFF101B32),
+          surface: Color(0xFF101F36),
         ),
         useMaterial3: true,
       ),
@@ -75,32 +78,19 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      const PrimeNetHomeScreen(),
-      const PrimeNetCreateScreen(),
-      const LogsScreen(),
-      SettingsScreen(
-        darkMode: widget.darkMode,
-        onThemeChanged: widget.onThemeChanged,
-      ),
+    final pages = const [
+      HomeScreen(),
+      AccountsScreen(),
+      ActivityScreen(),
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          '👑 PrimeNet VPN',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        actions: const [
-          Padding(
-            padding: EdgeInsets.only(right: 16),
-            child: Icon(Icons.shield_outlined, color: primeBlue),
-          ),
-        ],
-      ),
       body: IndexedStack(
         index: selectedIndex,
-        children: pages,
+        children: [
+          ...pages,
+          SettingsScreen(),
+        ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
@@ -111,17 +101,17 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
-            label: 'Home',
+            label: 'Connect',
           ),
           NavigationDestination(
-            icon: Icon(Icons.add_box_outlined),
-            selectedIcon: Icon(Icons.add_box),
-            label: 'Create',
+            icon: Icon(Icons.people_outline),
+            selectedIcon: Icon(Icons.people),
+            label: 'Accounts',
           ),
           NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: 'Logs',
+            icon: Icon(Icons.query_stats_outlined),
+            selectedIcon: Icon(Icons.query_stats),
+            label: 'Activity',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
@@ -130,73 +120,6 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class LogsScreen extends StatelessWidget {
-  const LogsScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const Center(
-      child: Text('Connection logs will appear here.'),
-    );
-  }
-}
-
-class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({
-    super.key,
-    required this.darkMode,
-    required this.onThemeChanged,
-  });
-
-  final bool darkMode;
-  final ValueChanged<bool> onThemeChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text(
-          'APPEARANCE',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 10),
-        Card(
-          child: SwitchListTile(
-            title: const Text('Dark Mode'),
-            subtitle: const Text('Choose your app appearance'),
-            value: darkMode,
-            onChanged: onThemeChanged,
-          ),
-        ),
-        const SizedBox(height: 20),
-        const Text(
-          'APP INFORMATION',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const Card(
-          child: Column(
-            children: [
-              ListTile(
-                title: Text('Application'),
-                trailing: Text('PrimeNet VPN'),
-              ),
-              ListTile(
-                title: Text('Version'),
-                trailing: Text('1.0.0'),
-              ),
-              ListTile(
-                title: Text('Developer'),
-                trailing: Text('Hemlock Protocol'),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }
