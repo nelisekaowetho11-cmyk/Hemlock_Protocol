@@ -1,5 +1,6 @@
 
 import 'package:flutter/material.dart';
+import '../main.dart' show PrimeNetThemeScope;
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -9,12 +10,9 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  static const Color background = Color(0xFF071224);
-  static const Color panel = Color(0xFF101F36);
   static const Color blue = Color(0xFF168CFF);
   static const Color muted = Color(0xFF8FA5C2);
 
-  bool _darkMode = true;
   final TextEditingController _hostController = TextEditingController();
   final TextEditingController _payloadController =
       TextEditingController();
@@ -53,58 +51,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _settingsTile({
+    required BuildContext context,
     required IconData icon,
     required String title,
     required String subtitle,
     VoidCallback? onTap,
     Widget? trailing,
   }) {
+    final colors = Theme.of(context).colorScheme;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: panel,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white12),
+        border: Border.all(color: colors.outlineVariant),
       ),
       child: ListTile(
-        leading: Icon(icon, color: blue),
+        leading: const Icon(Icons.settings, color: blue),
         title: Text(
           title,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: colors.onSurface,
             fontWeight: FontWeight.w600,
             fontSize: 14,
           ),
         ),
         subtitle: Text(
           subtitle,
-          style: const TextStyle(
-            color: muted,
+          style: TextStyle(
+            color: colors.onSurfaceVariant,
             fontSize: 11,
           ),
         ),
         trailing: trailing ??
-            const Icon(
-              Icons.chevron_right,
-              color: muted,
-            ),
+            Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
         onTap: onTap,
       ),
     );
   }
 
   Widget _textField(
+    BuildContext context,
     TextEditingController controller,
     String hint,
   ) {
+    final colors = Theme.of(context).colorScheme;
+
     return TextField(
       controller: controller,
-      style: const TextStyle(color: Colors.white),
+      style: TextStyle(color: colors.onSurface),
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: const TextStyle(color: muted),
+        hintStyle: TextStyle(color: colors.onSurfaceVariant),
         filled: true,
-        fillColor: const Color(0xFF071224),
+        fillColor: colors.surface,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide.none,
@@ -116,16 +117,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _showServers() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: panel,
-      builder: (context) {
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) {
+        final colors = Theme.of(sheetContext).colorScheme;
+
         return SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(18),
             children: [
-              const Text(
+              Text(
                 'Available Servers',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: colors.onSurface,
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
                 ),
@@ -133,13 +136,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 15),
               ..._servers.map(
                 (server) => ListTile(
-                  leading: const Icon(
-                    Icons.public,
-                    color: blue,
-                  ),
+                  leading: const Icon(Icons.public, color: blue),
                   title: Text(
                     server,
-                    style: const TextStyle(color: Colors.white),
+                    style: TextStyle(color: colors.onSurface),
                   ),
                 ),
               ),
@@ -151,26 +151,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showAbout() {
+    final colors = Theme.of(context).colorScheme;
+
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: panel,
-        title: const Text(
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surface,
+        title: Text(
           'PrimeNet VPN',
-          style: TextStyle(color: Colors.white),
+          style: TextStyle(color: colors.onSurface),
         ),
-        content: const Text(
+        content: Text(
           'PrimeNet VPN is a VPN application project.\n\n'
           'Created by Mdunge Neliseka and '
           'Ramatswana Mukhethwa.',
           style: TextStyle(
-            color: muted,
+            color: colors.onSurfaceVariant,
             height: 1.6,
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text(
               'Close',
               style: TextStyle(color: blue),
@@ -200,25 +202,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final themeScope = PrimeNetThemeScope.of(context);
+
     return Scaffold(
-      backgroundColor: background,
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Text(
+            Text(
               'Settings',
               style: TextStyle(
-                color: Colors.white,
+                color: colors.onSurface,
                 fontSize: 26,
                 fontWeight: FontWeight.bold,
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Customize your PrimeNet VPN experience',
               style: TextStyle(
-                color: muted,
+                color: colors.onSurfaceVariant,
                 fontSize: 12,
               ),
             ),
@@ -226,19 +230,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _sectionTitle('APPEARANCE'),
 
             _settingsTile(
+              context: context,
               icon: Icons.dark_mode_outlined,
               title: 'Dark Mode',
-              subtitle: _darkMode
+              subtitle: themeScope.darkMode
                   ? 'Dark appearance selected'
                   : 'Light appearance selected',
               trailing: Switch(
-                value: _darkMode,
+                value: themeScope.darkMode,
                 activeThumbColor: blue,
-                onChanged: (value) {
-                  setState(() {
-                    _darkMode = value;
-                  });
-                },
+                onChanged: themeScope.onThemeChanged,
               ),
             ),
 
@@ -247,9 +248,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Container(
               padding: const EdgeInsets.all(17),
               decoration: BoxDecoration(
-                color: panel,
+                color: colors.surface,
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white12),
+                border: Border.all(color: colors.outlineVariant),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -261,7 +262,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Text(
                         'Payload Generator',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: blue,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -269,11 +270,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 16),
                   _textField(
+                    context,
                     _hostController,
                     'Enter host (example.com)',
                   ),
                   const SizedBox(height: 12),
                   _textField(
+                    context,
                     _payloadController,
                     'Generated payload',
                   ),
@@ -291,10 +294,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
+                  Text(
                     'Basic HTTP CONNECT payload template.',
                     style: TextStyle(
-                      color: muted,
+                      color: colors.onSurfaceVariant,
                       fontSize: 10,
                     ),
                   ),
@@ -305,6 +308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _sectionTitle('SERVERS'),
 
             _settingsTile(
+              context: context,
               icon: Icons.public,
               title: 'Server Lists',
               subtitle: 'View available server locations',
@@ -314,6 +318,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _sectionTitle('INFORMATION'),
 
             _settingsTile(
+              context: context,
               icon: Icons.info_outline,
               title: 'About PrimeNet VPN',
               subtitle: 'App information and creators',
@@ -322,36 +327,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
             const SizedBox(height: 25),
 
-            const Center(
+            Center(
               child: Column(
                 children: [
-                  Icon(
-                    Icons.shield,
-                    color: blue,
-                    size: 35,
-                  ),
-                  SizedBox(height: 10),
+                  const Icon(Icons.shield, color: blue, size: 35),
+                  const SizedBox(height: 10),
                   Text(
                     'PrimeNet VPN',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: colors.onSurface,
                       fontSize: 17,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  SizedBox(height: 7),
+                  const SizedBox(height: 7),
                   Text(
                     'Created by Mdunge Neliseka and\n'
                     'Ramatswana Mukhethwa',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: muted,
+                      color: colors.onSurfaceVariant,
                       fontSize: 11,
                       height: 1.6,
                     ),
                   ),
-                  SizedBox(height: 15),
-                  Text(
+                  const SizedBox(height: 15),
+                  const Text(
                     'PRIMENET VPN',
                     style: TextStyle(
                       color: blue,
