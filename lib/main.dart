@@ -25,12 +25,19 @@ class PrimeNetApp extends StatefulWidget {
 class _PrimeNetAppState extends State<PrimeNetApp> {
   bool darkMode = true;
 
+  void changeTheme(bool value) {
+    setState(() {
+      darkMode = value;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'PrimeNet VPN',
       debugShowCheckedModeBanner: false,
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: primeNavy,
@@ -41,6 +48,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
+
       theme: ThemeData(
         brightness: Brightness.light,
         colorScheme: ColorScheme.fromSeed(
@@ -49,25 +57,43 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
-      home: PrimeNetShell(
+
+      home: PrimeNetThemeScope(
         darkMode: darkMode,
-        onThemeChanged: (value) {
-          setState(() => darkMode = value);
-        },
+        onThemeChanged: changeTheme,
+        child: const PrimeNetShell(),
       ),
     );
   }
 }
 
-class PrimeNetShell extends StatefulWidget {
-  const PrimeNetShell({
+class PrimeNetThemeScope extends InheritedWidget {
+  const PrimeNetThemeScope({
     super.key,
     required this.darkMode,
     required this.onThemeChanged,
+    required super.child,
   });
 
   final bool darkMode;
   final ValueChanged<bool> onThemeChanged;
+
+  static PrimeNetThemeScope of(BuildContext context) {
+    final result = context.dependOnInheritedWidgetOfExactType<
+        PrimeNetThemeScope>();
+
+    assert(result != null, 'PrimeNetThemeScope not found');
+    return result!;
+  }
+
+  @override
+  bool updateShouldNotify(PrimeNetThemeScope oldWidget) {
+    return darkMode != oldWidget.darkMode;
+  }
+}
+
+class PrimeNetShell extends StatefulWidget {
+  const PrimeNetShell({super.key});
 
   @override
   State<PrimeNetShell> createState() => _PrimeNetShellState();
@@ -78,24 +104,23 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = const [
-      HomeScreen(),
-      AccountsScreen(),
-      ActivityScreen(),
-    ];
-
     return Scaffold(
       body: IndexedStack(
         index: selectedIndex,
-        children: [
-          ...pages,
+        children: const [
+          HomeScreen(),
+          AccountsScreen(),
+          ActivityScreen(),
           SettingsScreen(),
         ],
       ),
+
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
         onDestinationSelected: (index) {
-          setState(() => selectedIndex = index);
+          setState(() {
+            selectedIndex = index;
+          });
         },
         destinations: const [
           NavigationDestination(
