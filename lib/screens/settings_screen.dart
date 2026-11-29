@@ -11,7 +11,6 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   static const Color blue = Color(0xFF168CFF);
-  static const Color muted = Color(0xFF8FA5C2);
 
   final TextEditingController _hostController = TextEditingController();
   final TextEditingController _payloadController =
@@ -68,7 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         border: Border.all(color: colors.outlineVariant),
       ),
       child: ListTile(
-        leading: const Icon(Icons.settings, color: blue),
+        leading: Icon(icon, color: blue),
         title: Text(
           title,
           style: TextStyle(
@@ -85,7 +84,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         trailing: trailing ??
-            Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+            Icon(
+              Icons.chevron_right,
+              color: colors.onSurfaceVariant,
+            ),
         onTap: onTap,
       ),
     );
@@ -198,6 +200,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _payloadController.text =
         'CONNECT [host_port] [protocol][crlf]'
         'Host: $host[crlf][crlf]';
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Payload generated successfully.'),
+      ),
+    );
   }
 
   @override
@@ -330,7 +338,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Center(
               child: Column(
                 children: [
-                  const Icon(Icons.shield, color: blue, size: 35),
+                  const Icon(
+                    Icons.shield,
+                    color: blue,
+                    size: 35,
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     'PrimeNet VPN',
