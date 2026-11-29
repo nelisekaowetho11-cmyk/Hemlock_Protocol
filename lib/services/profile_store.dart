@@ -10,7 +10,9 @@ class ProfileStore {
 
   Future<List<VpnProfile>> loadProfiles() async {
     try {
-      final json = await _channel.invokeMethod<String>('loadProfiles');
+      final json = await _channel.invokeMethod<String>(
+        'loadProfiles',
+      );
 
       if (json == null || json.isEmpty) {
         return [];
@@ -18,7 +20,17 @@ class ProfileStore {
 
       return ProfileCodec.decodeProfiles(json);
     } on PlatformException catch (error) {
-      throw Exception('Could not load profiles: ${error.message}');
+      throw Exception(
+        'Could not load profiles: ${error.message}',
+      );
+    } on MissingPluginException {
+      throw Exception(
+        'Profile storage is not registered on Android.',
+      );
+    } on FormatException catch (error) {
+      throw Exception(
+        'Stored profiles are invalid: ${error.message}',
+      );
     }
   }
 
@@ -26,10 +38,18 @@ class ProfileStore {
     try {
       await _channel.invokeMethod<void>(
         'saveProfiles',
-        {'data': ProfileCodec.encodeProfiles(profiles)},
+        {
+          'data': ProfileCodec.encodeProfiles(profiles),
+        },
       );
     } on PlatformException catch (error) {
-      throw Exception('Could not save profiles: ${error.message}');
+      throw Exception(
+        'Could not save profiles: ${error.message}',
+      );
+    } on MissingPluginException {
+      throw Exception(
+        'Profile storage is not registered on Android.',
+      );
     }
   }
 
@@ -52,7 +72,9 @@ class ProfileStore {
   Future<void> deleteProfile(String id) async {
     final profiles = await loadProfiles();
 
-    profiles.removeWhere((profile) => profile.id == id);
+    profiles.removeWhere(
+      (profile) => profile.id == id,
+    );
 
     await saveProfiles(profiles);
   }
