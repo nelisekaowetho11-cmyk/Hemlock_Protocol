@@ -2,8 +2,6 @@
 import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
-import 'screens/accounts_screen.dart';
-import 'screens/activity_screen.dart';
 import 'screens/settings_screen.dart';
 
 void main() {
@@ -34,10 +32,9 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PrimeNet VPN',
+      title: 'PRIME NET VPN',
       debugShowCheckedModeBanner: false,
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
-
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: primeNavy,
@@ -48,7 +45,6 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
-
       theme: ThemeData(
         brightness: Brightness.light,
         colorScheme: ColorScheme.fromSeed(
@@ -57,7 +53,6 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
-
       home: PrimeNetThemeScope(
         darkMode: darkMode,
         onThemeChanged: changeTheme,
@@ -109,12 +104,9 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
         index: selectedIndex,
         children: const [
           HomeScreen(),
-          AccountsScreen(),
-          ActivityScreen(),
           SettingsScreen(),
         ],
       ),
-
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
         onDestinationSelected: (index) {
@@ -126,17 +118,7 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
-            label: 'Connect',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people),
-            label: 'Accounts',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.query_stats_outlined),
-            selectedIcon: Icon(Icons.query_stats),
-            label: 'Activity',
+            label: 'Home',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
