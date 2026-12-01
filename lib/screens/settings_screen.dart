@@ -1,5 +1,10 @@
 
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../main.dart' show PrimeNetThemeScope;
 
 class SettingsScreen extends StatefulWidget {
@@ -11,311 +16,375 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   static const Color blue = Color(0xFF168CFF);
+  static const Color background = Color(0xFF071224);
+  static const Color card = Color(0xFF102B4C);
+  static const Color muted = Color(0xFF8FA5C2);
 
-  final TextEditingController _hostController = TextEditingController();
-  final TextEditingController _payloadController =
-      TextEditingController();
+  String _deviceId = 'Loading...';
 
   @override
-  void dispose() {
-    _hostController.dispose();
-    _payloadController.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _loadDeviceId();
   }
 
-  Widget _sectionTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12, top: 22),
-      child: Text(
-        title,
-        style: const TextStyle(
-          color: blue,
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.2,
-        ),
+  Future<void> _loadDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    String? id = prefs.getString('primenet_device_id');
+
+    if (id == null || id.isEmpty) {
+      final random = Random.secure();
+      final value = List.generate(
+        32,
+        (_) => random.nextInt(16).toRadixString(16),
+      ).join();
+
+      id = 'PN-$value';
+
+      await prefs.setString('primenet_device_id', id);
+    }
+
+    if (mounted) {
+      setState(() => _deviceId = id!);
+    }
+  }
+
+  void _message(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: card,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
-  Widget _settingsTile({
-    required BuildContext context,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    VoidCallback? onTap,
-    Widget? trailing,
-  }) {
-    final colors = Theme.of(context).colorScheme;
+  Future<void> _copyDeviceId() async {
+    if (_deviceId == 'Loading...') return;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.outlineVariant),
-      ),
-      child: ListTile(
-        leading: Icon(icon, color: blue),
-        title: Text(
-          title,
-          style: TextStyle(
-            color: colors.onSurface,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: TextStyle(
-            color: colors.onSurfaceVariant,
-            fontSize: 11,
-          ),
-        ),
-        trailing: trailing ??
-            Icon(
-              Icons.chevron_right,
-              color: colors.onSurfaceVariant,
-            ),
-        onTap: onTap,
-      ),
+    await Clipboard.setData(
+      ClipboardData(text: _deviceId),
     );
+
+    _message('Device ID copied successfully.');
   }
 
-  Widget _textField(
-    BuildContext context,
-    TextEditingController controller,
-    String hint,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-
-    return TextField(
-      controller: controller,
-      style: TextStyle(color: colors.onSurface),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(color: colors.onSurfaceVariant),
-        filled: true,
-        fillColor: colors.surface,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-      ),
-    );
-  }
-
-  void _showAbout() {
-    final colors = Theme.of(context).colorScheme;
+  void _showTrialDialog() {
+    final controller = TextEditingController();
 
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: colors.surface,
-        title: Text(
-          'PrimeNet VPN',
-          style: TextStyle(color: colors.onSurface),
+        backgroundColor: card,
+        title: const Text(
+          'Trial code',
+          style: TextStyle(color: Colors.white),
         ),
-        content: Text(
-          'PrimeNet VPN is a private VPN application.\n\n'
-          'Created by Mdunge Neliseka and '
-          'Ramatswana Mukhethwa.',
-          style: TextStyle(
-            color: colors.onSurfaceVariant,
-            height: 1.6,
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Colors.white),
+          decoration: InputDecoration(
+            hintText: 'Enter your PRIME trial code',
+            hintStyle: const TextStyle(color: muted),
+            enabledBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: blue),
+            ),
+            focusedBorder: const OutlineInputBorder(
+              borderSide: BorderSide(color: blue),
+            ),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text(
-              'Close',
-              style: TextStyle(color: blue),
-            ),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              _message(
+                'Trial activation is not connected to the panel yet.',
+              );
+            },
+            child: const Text('CONTINUE'),
           ),
         ],
       ),
+    ).then((_) => controller.dispose());
+  }
+
+  Widget _card({
+    required Widget child,
+    EdgeInsets padding = const EdgeInsets.all(20),
+  }) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: card,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: blue.withOpacity(0.10),
+        ),
+      ),
+      child: child,
     );
   }
 
-  void _generatePayload() {
-    final host = _hostController.text.trim();
-
-    if (host.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a host first.'),
-        ),
-      );
-      return;
-    }
-
-    _payloadController.text =
-        'CONNECT [host_port] [protocol][crlf]'
-        'Host: $host[crlf][crlf]';
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Payload generated successfully.'),
+  Widget _heading(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 15,
+        fontWeight: FontWeight.bold,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final themeScope = PrimeNetThemeScope.of(context);
+    final theme = PrimeNetThemeScope.of(context);
 
     return Scaffold(
+      backgroundColor: background,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
           children: [
-            Text(
+            const Text(
               'Settings',
               style: TextStyle(
-                color: colors.onSurface,
-                fontSize: 26,
+                color: Colors.white,
+                fontSize: 27,
                 fontWeight: FontWeight.bold,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Customize your PrimeNet VPN experience',
-              style: TextStyle(
-                color: colors.onSurfaceVariant,
-                fontSize: 12,
+
+            const SizedBox(height: 25),
+
+            // DATA LIMIT
+            _card(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Data limit',
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Awaiting activation',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 25,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: const LinearProgressIndicator(
+                      value: 0,
+                      minHeight: 10,
+                      backgroundColor: Color(0xFF28527C),
+                      valueColor: AlwaysStoppedAnimation<Color>(blue),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Usage will appear after account activation.',
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
               ),
             ),
 
-            _sectionTitle('APPEARANCE'),
+            const SizedBox(height: 22),
 
-            _settingsTile(
-              context: context,
-              icon: Icons.dark_mode_outlined,
-              title: 'Dark Mode',
-              subtitle: themeScope.darkMode
-                  ? 'Dark appearance selected'
-                  : 'Light appearance selected',
-              trailing: Switch(
-                value: themeScope.darkMode,
-                activeThumbColor: blue,
-                onChanged: themeScope.onThemeChanged,
-              ),
+            // EXPIRY AND THEME
+            Row(
+              children: [
+                Expanded(
+                  child: _card(
+                    padding: const EdgeInsets.all(18),
+                    child: const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Expiry date',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        SizedBox(height: 18),
+                        Text(
+                          'Not activated',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: _card(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Theme',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                theme.darkMode ? 'Dark' : 'Light',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Switch(
+                              value: theme.darkMode,
+                              activeThumbColor: blue,
+                              onChanged: theme.onThemeChanged,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
 
-            _sectionTitle('TOOLS'),
+            const SizedBox(height: 24),
 
-            Container(
-              padding: const EdgeInsets.all(17),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: colors.outlineVariant),
-              ),
+            // TRIAL CODE
+            _card(
+              padding: const EdgeInsets.all(22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.build, color: blue),
-                      SizedBox(width: 10),
-                      Text(
-                        'Payload Generator',
-                        style: TextStyle(
+                      CircleAvatar(
+                        radius: 25,
+                        backgroundColor: Color(0xFF174B80),
+                        child: Icon(
+                          Icons.key,
                           color: blue,
+                          size: 27,
+                        ),
+                      ),
+                      SizedBox(width: 16),
+                      Text(
+                        'Trial code',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  _textField(
-                    context,
-                    _hostController,
-                    'Enter host (example.com)',
-                  ),
-                  const SizedBox(height: 12),
-                  _textField(
-                    context,
-                    _payloadController,
-                    'Generated payload',
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: _generatePayload,
-                      icon: const Icon(Icons.auto_awesome),
-                      label: const Text('Generate Payload'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: blue,
-                        foregroundColor: Colors.white,
-                      ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Your Device is not Activated yet? '
+                    'No problem enter a Trial code starts with PRIME- '
+                    'from your Seller',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 14,
+                      height: 1.6,
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Basic HTTP CONNECT payload template.',
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 10,
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: OutlinedButton(
+                      onPressed: _showTrialDialog,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: blue,
+                        side: const BorderSide(
+                          color: blue,
+                          width: 1.5,
+                        ),
+                        shape: const StadiumBorder(),
+                      ),
+                      child: const Text(
+                        'Enter trial code',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
 
-            _sectionTitle('INFORMATION'),
+            const SizedBox(height: 28),
 
-            _settingsTile(
-              context: context,
-              icon: Icons.info_outline,
-              title: 'About PrimeNet VPN',
-              subtitle: 'App information and creators',
-              onTap: _showAbout,
-            ),
+            _heading('Device ID'),
 
-            const SizedBox(height: 25),
+            const SizedBox(height: 15),
 
-            Center(
-              child: Column(
-                children: [
-                  const Icon(
-                    Icons.shield,
-                    color: blue,
-                    size: 35,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'PrimeNet VPN',
-                    style: TextStyle(
-                      color: colors.onSurface,
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    'Created by Mdunge Neliseka and\n'
-                    'Ramatswana Mukhethwa',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 11,
-                      height: 1.6,
-                    ),
-                  ),
-                  const SizedBox(height: 15),
-                  const Text(
-                    'PRIMENET VPN',
-                    style: TextStyle(
+            InkWell(
+              onTap: _copyDeviceId,
+              borderRadius: BorderRadius.circular(18),
+              child: _card(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 22,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.copy_rounded,
                       color: blue,
-                      fontSize: 10,
-                      letterSpacing: 2,
+                      size: 29,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: Text(
+                        _deviceId == 'Loading...'
+                            ? 'Loading Device ID...'
+                            : 'Tap here to copy your device ID',
+                        style: const TextStyle(
+                          color: muted,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
