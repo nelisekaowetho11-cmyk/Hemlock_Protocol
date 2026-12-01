@@ -17,14 +17,36 @@ class MethodChannelVpnEngine implements VpnEngine {
   final StreamController<ConnectionStats> _controller =
       StreamController<ConnectionStats>.broadcast();
 
-  late final StreamSubscription<dynamic> _subscription;
+  StreamSubscription<dynamic>? _subscription;
 
   ConnectionStats _currentStats = const ConnectionStats();
 
+  bool _disposed = false;
+  bool _connecting = false;
+  bool _disconnecting = false;
+
   MethodChannelVpnEngine() {
-    _subscription = _events
-        .receiveBroadcastStream()
-        .listen(_handleEvent, onError: _handleError);
+    _listenToEvents();
+  }
+
+  void _listenToEvents() {
+    if (_disposed) return;
+
+    _subscription = _events.receiveBroadcastStream().listen(
+      _handleEvent,
+      onError: _handleError,
+      onDone: () {
+        if (!_disposed &&
+            _currentStats.status != VpnConnectionStatus.disconnected) {
+          _publish(
+            _currentStats.copyWith(
+              status: VpnConnectionStatus.error,
+              errorMessage: 'VPN status stream was closed.',
+            ),
+          );
+        }
+      },
+    );
   }
 
   @override
@@ -35,6 +57,8 @@ class MethodChannelVpnEngine implements VpnEngine {
 
   @override
   Future<bool> get isAvailable async {
+    if (_disposed) return false;
+
     try {
       return await _methods.invokeMethod<bool>('isAvailable') ?? false;
     } on PlatformException {
@@ -46,92 +70,205 @@ class MethodChannelVpnEngine implements VpnEngine {
 
   @override
   Future<void> connect(VpnProfile profile) async {
-    if (!await isAvailable) {
-      throw const VpnEngineException(
-        'Native VPN engine is not installed yet.',
-      );
+    if (_disposed) {
+      throw const VpnEngineException('VPN engine has been disposed.');
     }
 
+    if (_connecting || _disconnecting || _currentStats.isConnected) {
+      return;
+    }
+
+    _connecting = true;
+
+    _publish(
+      _currentStats.copyWith(
+        status: VpnConnectionStatus.connecting,
+        server: profile.server,
+        clearError: true,
+      ),
+    );
+
     try {
+      if (!await isAvailable) {
+        throw const VpnEngineException(
+          'Native VPN engine is unavailable. Android VPN integration '
+          'must be installed and registered.',
+        );
+      }
+
       await _methods.invokeMethod<void>(
         'connect',
         profile.toJson(),
       );
     } on PlatformException catch (error) {
-      throw VpnEngineException(
-        error.message ?? 'Could not start VPN connection.',
+      final message =
+          error.message ?? 'Could not start VPN connection.';
+
+      _publish(
+        _currentStats.copyWith(
+          status: VpnConnectionStatus.error,
+          errorMessage: message,
+        ),
       );
+
+      throw VpnEngineException(message);
+    } on MissingPluginException {
+      const message = 'Android VPN method channel is not registered.';
+
+      _publish(
+        _currentStats.copyWith(
+          status: VpnConnectionStatus.error,
+          errorMessage: message,
+        ),
+      );
+
+      throw const VpnEngineException(message);
+    } catch (error) {
+      if (error is VpnEngineException) {
+        _publish(
+          _currentStats.copyWith(
+            status: VpnConnectionStatus.error,
+            errorMessage: error.message,
+          ),
+        );
+        rethrow;
+      }
+
+      _publish(
+        _currentStats.copyWith(
+          status: VpnConnectionStatus.error,
+          errorMessage: error.toString(),
+        ),
+      );
+
+      rethrow;
+    } finally {
+      _connecting = false;
     }
   }
 
   @override
   Future<void> disconnect() async {
+    if (_disposed) {
+      throw const VpnEngineException('VPN engine has been disposed.');
+    }
+
+    if (_connecting || _disconnecting) return;
+
+    if (_currentStats.status == VpnConnectionStatus.disconnected) {
+      return;
+    }
+
+    _disconnecting = true;
+
+    _publish(
+      _currentStats.copyWith(
+        status: VpnConnectionStatus.disconnecting,
+        clearError: true,
+      ),
+    );
+
     try {
       await _methods.invokeMethod<void>('disconnect');
     } on PlatformException catch (error) {
-      throw VpnEngineException(
-        error.message ?? 'Could not stop VPN connection.',
+      final message =
+          error.message ?? 'Could not stop VPN connection.';
+
+      _publish(
+        _currentStats.copyWith(
+          status: VpnConnectionStatus.error,
+          errorMessage: message,
+        ),
       );
+
+      throw VpnEngineException(message);
+    } on MissingPluginException {
+      const message = 'Android VPN method channel is not registered.';
+
+      _publish(
+        _currentStats.copyWith(
+          status: VpnConnectionStatus.error,
+          errorMessage: message,
+        ),
+      );
+
+      throw const VpnEngineException(message);
+    } finally {
+      _disconnecting = false;
     }
   }
 
   void _handleEvent(dynamic event) {
-    if (event is! Map) return;
+    if (_disposed || event is! Map) return;
 
-    final data = Map<String, dynamic>.from(event);
+    try {
+      final data = Map<String, dynamic>.from(event);
 
-    final statusName =
-        data['status']?.toString().toLowerCase() ?? 'disconnected';
+      final statusName =
+          data['status']?.toString().toLowerCase() ?? 'disconnected';
 
-    final status = VpnConnectionStatus.values.firstWhere(
-      (value) => value.name == statusName,
-      orElse: () => VpnConnectionStatus.error,
-    );
+      final status = VpnConnectionStatus.values.firstWhere(
+        (value) => value.name == statusName,
+        orElse: () => VpnConnectionStatus.error,
+      );
 
-    final stats = ConnectionStats(
-      status: status,
-      server: data['server']?.toString() ?? '',
-      latencyMs: _number(data['latencyMs'], -1),
-      uploadBytesPerSecond:
-          _number(data['uploadBytesPerSecond']),
-      downloadBytesPerSecond:
-          _number(data['downloadBytesPerSecond']),
-      totalUploadedBytes:
-          _number(data['totalUploadedBytes']),
-      totalDownloadedBytes:
-          _number(data['totalDownloadedBytes']),
-      connectedSince: _date(data['connectedSince']),
-      errorMessage: data['errorMessage']?.toString(),
-    );
-
-    _currentStats = stats;
-
-    if (!_controller.isClosed) {
-      _controller.add(stats);
+      _publish(
+        ConnectionStats(
+          status: status,
+          server: data['server']?.toString() ?? '',
+          latencyMs: _number(data['latencyMs'], -1),
+          uploadBytesPerSecond:
+              _number(data['uploadBytesPerSecond']),
+          downloadBytesPerSecond:
+              _number(data['downloadBytesPerSecond']),
+          totalUploadedBytes:
+              _number(data['totalUploadedBytes']),
+          totalDownloadedBytes:
+              _number(data['totalDownloadedBytes']),
+          connectedSince: _date(data['connectedSince']),
+          errorMessage: data['errorMessage']?.toString(),
+        ),
+      );
+    } catch (error) {
+      _handleError(error);
     }
   }
 
   void _handleError(Object error) {
-    if (_controller.isClosed) return;
+    if (_disposed) return;
 
-    _currentStats = _currentStats.copyWith(
-      status: VpnConnectionStatus.error,
-      errorMessage: error.toString(),
+    _publish(
+      _currentStats.copyWith(
+        status: VpnConnectionStatus.error,
+        errorMessage: error.toString(),
+      ),
     );
+  }
 
-    _controller.add(_currentStats);
+  void _publish(ConnectionStats stats) {
+    if (_disposed || _controller.isClosed) return;
+
+    _currentStats = stats;
+    _controller.add(stats);
   }
 
   int _number(dynamic value, [int fallback = 0]) {
     if (value is num) return value.toInt();
+
     return int.tryParse(value?.toString() ?? '') ?? fallback;
   }
 
   DateTime? _date(dynamic value) {
     if (value == null) return null;
 
+    if (value is DateTime) return value;
+
     if (value is int) {
-      return DateTime.fromMillisecondsSinceEpoch(value);
+      // Supports both seconds and milliseconds timestamps.
+      final milliseconds =
+          value.abs() < 1000000000000 ? value * 1000 : value;
+
+      return DateTime.fromMillisecondsSinceEpoch(milliseconds);
     }
 
     return DateTime.tryParse(value.toString());
@@ -139,7 +276,15 @@ class MethodChannelVpnEngine implements VpnEngine {
 
   @override
   Future<void> dispose() async {
-    await _subscription.cancel();
-    await _controller.close();
+    if (_disposed) return;
+
+    _disposed = true;
+
+    await _subscription?.cancel();
+    _subscription = null;
+
+    if (!_controller.isClosed) {
+      await _controller.close();
+    }
   }
 }
