@@ -1,4 +1,5 @@
-
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -20,6 +21,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const Color card = Color(0xFF102B4C);
   static const Color muted = Color(0xFF8FA5C2);
 
+  static const String panelUrl =
+      'https://primenet-vpn.onrender.com';
+
+  static const String trialEndpoint =
+      '/api/client/trial/activate';
+
   String _deviceId = 'Loading...';
 
   @override
@@ -35,6 +42,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (id == null || id.isEmpty) {
       final random = Random.secure();
+
       final value = List.generate(
         32,
         (_) => random.nextInt(16).toRadixString(16),
@@ -51,6 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _message(String message) {
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -70,46 +80,237 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _message('Device ID copied successfully.');
   }
 
+  Future<Map<String, dynamic>> _sendTrialCode(
+    String code,
+  ) async {
+    if (_deviceId == 'Loading...' || _deviceId.isEmpty) {
+      throw Exception('Device ID is not ready. Please try again.');
+    }
+
+    final client = HttpClient();
+
+    try {
+      final uri = Uri.parse(
+        '$panelUrl$trialEndpoint',
+      );
+
+      final request = await client
+          .postUrl(uri)
+          .timeout(const Duration(seconds: 25));
+
+      request.headers.contentType = ContentType.json;
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
+
+      request.write(
+        jsonEncode({
+          'trial_code': code.trim().toUpperCase(),
+          'device_id': _deviceId,
+        }),
+      );
+
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 25));
+
+      final responseBody = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 25));
+
+      Map<String, dynamic> data = {};
+
+      try {
+        final decoded = jsonDecode(responseBody);
+
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {
+        throw Exception(
+          'The panel returned an invalid response.',
+        );
+      }
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          data['success'] != true) {
+        final serverMessage =
+            data['message'] ??
+            data['error'] ??
+            'Trial activation was rejected.';
+
+        throw Exception(serverMessage.toString());
+      }
+
+      return data;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   void _showTrialDialog() {
     final controller = TextEditingController();
 
+    bool isLoading = false;
+    String? errorMessage;
+
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: card,
-        title: const Text(
-          'Trial code',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: TextField(
-          controller: controller,
-          style: const TextStyle(color: Colors.white),
-          decoration: InputDecoration(
-            hintText: 'Enter your PRIME trial code',
-            hintStyle: const TextStyle(color: muted),
-            enabledBorder: const OutlineInputBorder(
-              borderSide: BorderSide(color: blue),
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, updateDialog) {
+          return AlertDialog(
+            backgroundColor: card,
+            title: const Text(
+              'Trial code',
+              style: TextStyle(color: Colors.white),
             ),
-            focusedBorder: const OutlineInputBorder(
-              borderSide: BorderSide(color: blue),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: controller,
+                  enabled: !isLoading,
+                  textCapitalization:
+                      TextCapitalization.characters,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    hintText: 'Enter your PRIME trial code',
+                    hintStyle: const TextStyle(color: muted),
+                    enabledBorder: const OutlineInputBorder(
+                      borderSide: BorderSide(color: blue),
+                    ),
+                    focusedBorder: const OutlineInputBorder(
+                      borderSide: BorderSide(color: blue),
+                    ),
+                    disabledBorder: const OutlineInputBorder(
+                      borderSide: BorderSide(color: muted),
+                    ),
+                  ),
+                ),
+
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    errorMessage!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+
+                if (isLoading) ...[
+                  const SizedBox(height: 18),
+                  const Center(
+                    child: CircularProgressIndicator(
+                      color: blue,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Center(
+                    child: Text(
+                      'Contacting PRIME NET panel...',
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _message(
-                'Trial activation is not connected to the panel yet.',
-              );
-            },
-            child: const Text('CONTINUE'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: isLoading
+                    ? null
+                    : () => Navigator.pop(dialogContext),
+                child: const Text('CANCEL'),
+              ),
+              ElevatedButton(
+                onPressed: isLoading
+                    ? null
+                    : () async {
+                        final code =
+                            controller.text.trim().toUpperCase();
+
+                        if (code.isEmpty) {
+                          updateDialog(() {
+                            errorMessage =
+                                'Please enter your trial code.';
+                          });
+                          return;
+                        }
+
+                        if (!code.startsWith('PRIME-')) {
+                          updateDialog(() {
+                            errorMessage =
+                                'Your code must start with PRIME-.';
+                          });
+                          return;
+                        }
+
+                        updateDialog(() {
+                          isLoading = true;
+                          errorMessage = null;
+                        });
+
+                        try {
+                          final result =
+                              await _sendTrialCode(code);
+
+                          final prefs =
+                              await SharedPreferences.getInstance();
+
+                          await prefs.setString(
+                            'primenet_trial_code',
+                            code,
+                          );
+
+                          await prefs.setString(
+                            'primenet_trial_activation',
+                            jsonEncode(result),
+                          );
+
+                          await prefs.setBool(
+                            'primenet_trial_activated',
+                            true,
+                          );
+
+                          if (!mounted) return;
+
+                          Navigator.pop(dialogContext);
+
+                          _message(
+                            'Trial code accepted by PRIME NET panel.',
+                          );
+                        } catch (error) {
+                          updateDialog(() {
+                            isLoading = false;
+                            errorMessage = error
+                                .toString()
+                                .replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                child: isLoading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('CONTINUE'),
+              ),
+            ],
+          );
+        },
       ),
     ).then((_) => controller.dispose());
   }
@@ -193,7 +394,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: 0,
                       minHeight: 10,
                       backgroundColor: Color(0xFF28527C),
-                      valueColor: AlwaysStoppedAnimation<Color>(blue),
+                      valueColor:
+                          AlwaysStoppedAnimation<Color>(blue),
                     ),
                   ),
                   const SizedBox(height: 18),
