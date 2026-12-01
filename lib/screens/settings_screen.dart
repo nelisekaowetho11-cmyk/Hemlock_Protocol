@@ -16,17 +16,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _payloadController =
       TextEditingController();
 
-  final List<String> _servers = [
-    'United Kingdom 🇬🇧',
-    'United States 🇺🇸',
-    'Germany 🇩🇪',
-    'Brazil 🇧🇷',
-    'Turkey 🇹🇷',
-    'Netherlands 🇳🇱',
-    'France 🇫🇷',
-    'Canada 🇨🇦',
-  ];
-
   @override
   void dispose() {
     _hostController.dispose();
@@ -116,46 +105,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _showServers() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (sheetContext) {
-        final colors = Theme.of(sheetContext).colorScheme;
-
-        return SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(18),
-            children: [
-              Text(
-                'Available Servers',
-                style: TextStyle(
-                  color: colors.onSurface,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 15),
-              ..._servers.map(
-                (server) => ListTile(
-                  leading: const Icon(Icons.public, color: blue),
-                  title: Text(
-                    server,
-                    style: TextStyle(color: colors.onSurface),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
   void _showAbout() {
     final colors = Theme.of(context).colorScheme;
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: colors.surface,
@@ -164,7 +117,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(color: colors.onSurface),
         ),
         content: Text(
-          'PrimeNet VPN is a VPN application project.\n\n'
+          'PrimeNet VPN is a private VPN application.\n\n'
           'Created by Mdunge Neliseka and '
           'Ramatswana Mukhethwa.',
           style: TextStyle(
@@ -311,16 +264,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
-            ),
-
-            _sectionTitle('SERVERS'),
-
-            _settingsTile(
-              context: context,
-              icon: Icons.public,
-              title: 'Server Lists',
-              subtitle: 'View available server locations',
-              onTap: _showServers,
             ),
 
             _sectionTitle('INFORMATION'),
