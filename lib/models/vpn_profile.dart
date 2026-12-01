@@ -44,6 +44,13 @@ class VpnProfile {
     this.muxEnabled = false,
   });
 
+  bool get isValid {
+    return id.trim().isNotEmpty &&
+        server.trim().isNotEmpty &&
+        port >= 1 &&
+        port <= 65535;
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -70,12 +77,17 @@ class VpnProfile {
   }
 
   factory VpnProfile.fromJson(Map<String, dynamic> json) {
+    final rawPort = json['port'];
+    final parsedPort = rawPort is num
+        ? rawPort.toInt()
+        : int.tryParse(rawPort?.toString() ?? '');
+
     return VpnProfile(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? 'Unnamed Profile',
       protocol: json['protocol']?.toString() ?? 'VLESS',
       server: json['server']?.toString() ?? '',
-      port: int.tryParse(json['port'].toString()) ?? 443,
+      port: parsedPort ?? 443,
       username: json['username']?.toString() ?? '',
       password: json['password']?.toString() ?? '',
       uuid: json['uuid']?.toString() ?? '',
