@@ -11,12 +11,13 @@ class ConnectionController {
   ConnectionStats _stats = const ConnectionStats();
 
   StreamSubscription<ConnectionStats>? _subscription;
-
   final StreamController<ConnectionStats> _controller =
       StreamController<ConnectionStats>.broadcast();
 
   bool _busy = false;
   bool _disposed = false;
+
+  Completer<void>? _operationFinished;
 
   ConnectionController(this.engine) {
     _subscription = engine.statsStream.listen(
@@ -35,14 +36,13 @@ class ConnectionController {
 
   bool get isConnected => _stats.isConnected;
 
+  bool get isDisposed => _disposed;
+
   void _updateStats(ConnectionStats stats) {
-    if (_disposed) return;
+    if (_disposed || _controller.isClosed) return;
 
     _stats = stats;
-
-    if (!_controller.isClosed) {
-      _controller.add(stats);
-    }
+    _controller.add(stats);
   }
 
   void _handleError(Object error) {
@@ -56,6 +56,22 @@ class ConnectionController {
     );
   }
 
+  void _beginOperation() {
+    _busy = true;
+    _operationFinished = Completer<void>();
+  }
+
+  void _finishOperation() {
+    _busy = false;
+
+    final completer = _operationFinished;
+    _operationFinished = null;
+
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
   Future<void> connect(VpnProfile profile) async {
     if (_disposed) {
       throw const VpnEngineException(
@@ -65,7 +81,7 @@ class ConnectionController {
 
     if (_busy || isConnected) return;
 
-    _busy = true;
+    _beginOperation();
 
     _updateStats(
       _stats.copyWith(
@@ -87,7 +103,7 @@ class ConnectionController {
 
       rethrow;
     } finally {
-      _busy = false;
+      _finishOperation();
     }
   }
 
@@ -98,11 +114,12 @@ class ConnectionController {
       return;
     }
 
-    _busy = true;
+    _beginOperation();
 
     _updateStats(
       _stats.copyWith(
         status: VpnConnectionStatus.disconnecting,
+        clearError: true,
       ),
     );
 
@@ -118,7 +135,7 @@ class ConnectionController {
 
       rethrow;
     } finally {
-      _busy = false;
+      _finishOperation();
     }
   }
 
@@ -128,7 +145,21 @@ class ConnectionController {
     _disposed = true;
 
     await _subscription?.cancel();
-    await engine.dispose();
-    await _controller.close();
+
+    // Wait for an active connection operation to finish
+    // before releasing the VPN engine.
+    final activeOperation = _operationFinished;
+
+    if (activeOperation != null) {
+      await activeOperation.future;
+    }
+
+    try {
+      await engine.dispose();
+    } finally {
+      if (!_controller.isClosed) {
+        await _controller.close();
+      }
+    }
   }
 }
