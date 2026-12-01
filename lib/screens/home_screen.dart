@@ -15,26 +15,24 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color blue = Color(0xFF168CFF);
   static const Color muted = Color(0xFF8FA5C2);
 
-  // These values must be supplied by the panel API.
-  // Do not display invented expiry information.
-  static const String expiryDays = 'NOT';
-  static const String expiryLabel = 'SET';
-  static const String expiryTime = '--:--';
-
   void _showMessage(String message) {
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        behavior: SnackBarBehavior.floating,
         backgroundColor: panel,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
+  Future<void> _refresh() async {
+    _showMessage('Panel synchronization is not connected yet.');
+  }
+
   Future<void> _contactSeller() async {
-    final Uri url = Uri.parse(
-      'https://wa.me/27728582891',
-    );
+    final url = Uri.parse('https://wa.me/27728582891');
 
     try {
       final launched = await launchUrl(
@@ -52,13 +50,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _showPurchaseMessage() {
+  void _showUpdateMessage() {
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: panel,
         title: const Text(
-          'Thank You!',
+          'PrimeNet Updates',
           style: TextStyle(color: Colors.white),
         ),
         content: const Text(
@@ -81,7 +79,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _contactSeller();
             },
             icon: const Icon(Icons.chat),
-            label: const Text('CONTACT SELLER'),
+            label: const Text('CONTACT'),
           ),
         ],
       ),
@@ -90,26 +88,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _connectionPressed() {
     _showMessage(
-      'VPN connection will be enabled after the real VPN engine is integrated.',
+      'VPN engine is not connected yet. '
+      'Connection will be enabled after native VPN integration.',
     );
   }
 
-  Widget _buildTrafficCard({
+  Widget _trafficCard({
     required IconData icon,
     required String title,
-    required String value,
   }) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 17,
-        ),
+        height: 106,
+        padding: const EdgeInsets.all(17),
         decoration: BoxDecoration(
           color: panel,
-          borderRadius: BorderRadius.circular(17),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: Colors.white.withOpacity(0.06),
+            color: Colors.white.withOpacity(0.07),
           ),
         ),
         child: Column(
@@ -117,21 +113,21 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Row(
               children: [
-                Icon(icon, color: blue, size: 19),
-                const SizedBox(width: 8),
+                Icon(icon, color: blue, size: 23),
+                const SizedBox(width: 12),
                 Text(
                   title,
                   style: const TextStyle(
                     color: muted,
-                    fontSize: 13,
+                    fontSize: 14,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            Text(
-              value,
-              style: const TextStyle(
+            const Spacer(),
+            const Text(
+              '0 B/s',
+              style: TextStyle(
                 color: Colors.white,
                 fontSize: 19,
                 fontWeight: FontWeight.bold,
@@ -143,62 +139,53 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildExpiryIndicator() {
-    return Column(
-      children: [
-        Container(
-          width: 112,
-          height: 112,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: const Color(0xFF0D1D35),
-            border: Border.all(
-              color: blue,
-              width: 3,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: blue.withOpacity(0.18),
-                blurRadius: 22,
-                spreadRadius: 2,
+  Widget _connectionButton() {
+    return InkWell(
+      onTap: _connectionPressed,
+      customBorder: const CircleBorder(),
+      child: Container(
+        width: 250,
+        height: 250,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: blue.withOpacity(0.70),
+            width: 4,
+          ),
+        ),
+        child: Center(
+          child: Container(
+            width: 200,
+            height: 200,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF173C70),
+                  Color(0xFF0B1930),
+                ],
               ),
-            ],
-          ),
-          child: Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  expiryDays,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 30,
-                    fontWeight: FontWeight.bold,
-                  ),
+              border: Border.all(
+                color: blue.withOpacity(0.55),
+                width: 3,
+              ),
+            ),
+            child: const Center(
+              child: Text(
+                'P',
+                style: TextStyle(
+                  color: blue,
+                  fontSize: 112,
+                  fontWeight: FontWeight.w900,
+                  height: 1,
                 ),
-                Text(
-                  expiryLabel,
-                  style: const TextStyle(
-                    color: blue,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 2,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 9),
-        Text(
-          expiryTime,
-          style: const TextStyle(
-            color: muted,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -208,30 +195,46 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: background,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
           children: [
-            const Text(
-              'PrimeNet VPN',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 23,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.3,
-              ),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'PrimeNet VPN',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 27,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: _refresh,
+                  icon: const Icon(
+                    Icons.refresh_rounded,
+                    color: blue,
+                    size: 34,
+                  ),
+                ),
+              ],
             ),
 
-            const SizedBox(height: 18),
+            const SizedBox(height: 27),
 
             InkWell(
-              onTap: _showPurchaseMessage,
-              borderRadius: BorderRadius.circular(14),
+              onTap: _showUpdateMessage,
+              borderRadius: BorderRadius.circular(19),
               child: Container(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 22,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFF102B4C),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(19),
                   border: Border.all(
-                    color: blue.withOpacity(0.25),
+                    color: blue.withOpacity(0.24),
                   ),
                 ),
                 child: const Row(
@@ -239,162 +242,89 @@ class _HomeScreenState extends State<HomeScreen> {
                     Icon(
                       Icons.notifications_active_outlined,
                       color: blue,
-                      size: 23,
+                      size: 30,
                     ),
-                    SizedBox(width: 12),
+                    SizedBox(width: 20),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'PrimeNet Notification',
+                            'PrimeNet Updates',
                             style: TextStyle(
                               color: Colors.white,
+                              fontSize: 17,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          SizedBox(height: 4),
+                          SizedBox(height: 7),
                           Text(
-                            'Tap here to view your message.',
+                            "Tap here for instructions and what's new.",
                             style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
+                              color: muted,
+                              fontSize: 14,
                             ),
                           ),
                         ],
                       ),
                     ),
                     Icon(
-                      Icons.arrow_forward_ios,
+                      Icons.chevron_right,
                       color: muted,
-                      size: 15,
+                      size: 30,
                     ),
                   ],
                 ),
               ),
             ),
 
-            const SizedBox(height: 28),
+            const SizedBox(height: 65),
 
-            Center(child: _buildExpiryIndicator()),
+            Center(child: _connectionButton()),
 
-            const SizedBox(height: 28),
-
-            Center(
-              child: InkWell(
-                onTap: _connectionPressed,
-                customBorder: const CircleBorder(),
-                child: Container(
-                  width: 218,
-                  height: 218,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: const Color(0xFF0D1D35),
-                    border: Border.all(
-                      color: blue.withOpacity(0.65),
-                      width: 3,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: blue.withOpacity(0.20),
-                        blurRadius: 35,
-                        spreadRadius: 5,
-                      ),
-                    ],
-                  ),
-                  child: Center(
-                    child: Container(
-                      width: 174,
-                      height: 174,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            Color(0xFF173C70),
-                            Color(0xFF0B1930),
-                          ],
-                        ),
-                        border: Border.all(
-                          color: blue.withOpacity(0.5),
-                          width: 2,
-                        ),
-                      ),
-                      child: const Center(
-                        child: Text(
-                          'P',
-                          style: TextStyle(
-                            color: blue,
-                            fontSize: 100,
-                            fontWeight: FontWeight.w900,
-                            height: 1,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 24),
+            const SizedBox(height: 48),
 
             const Center(
               child: Text(
                 'DISCONNECTED',
                 style: TextStyle(
                   color: Colors.white,
-                  fontSize: 23,
+                  fontSize: 25,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 2,
                 ),
               ),
             ),
 
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
 
             const Center(
               child: Text(
                 'Disconnected / Tap to connect',
                 style: TextStyle(
                   color: muted,
-                  fontSize: 13,
+                  fontSize: 15,
                 ),
               ),
             ),
 
-            const SizedBox(height: 32),
+            const SizedBox(height: 65),
 
             Row(
               children: [
-                _buildTrafficCard(
+                _trafficCard(
                   icon: Icons.arrow_downward_rounded,
                   title: 'Download',
-                  value: '0 B/s',
                 ),
-                const SizedBox(width: 13),
-                _buildTrafficCard(
+                const SizedBox(width: 16),
+                _trafficCard(
                   icon: Icons.arrow_upward_rounded,
                   title: 'Upload',
-                  value: '0 B/s',
                 ),
               ],
             ),
 
-            const SizedBox(height: 24),
-
-            const Center(
-              child: Text(
-                'PRIMENET VPN',
-                style: TextStyle(
-                  color: muted,
-                  fontSize: 10,
-                  letterSpacing: 3,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
+            const SizedBox(height: 28),
           ],
         ),
       ),
