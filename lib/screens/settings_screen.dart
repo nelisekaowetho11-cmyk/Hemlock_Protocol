@@ -1,3 +1,4 @@
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -5,8 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import '../main.dart' show PrimeNetThemeScope;
+import 'package:url_launcher/url_launcher.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -17,9 +17,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   static const Color blue = Color(0xFF168CFF);
+  static const Color cyan = Color(0xFF00C8FF);
   static const Color background = Color(0xFF071224);
-  static const Color card = Color(0xFF102B4C);
+  static const Color card = Color(0xFF101F36);
   static const Color muted = Color(0xFF8FA5C2);
+  static const Color gold = Color(0xFFD3AB4B);
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
@@ -27,7 +29,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
+  // Keep this in sync with version in pubspec.yaml.
+  static const String installedVersion = '1.1.0';
+
+  static const String releasesApi =
+      'https://api.github.com/repos/'
+      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases/latest';
+
   String _deviceId = 'Loading...';
+  bool _checkingUpdates = false;
+
+  String? _latestVersion;
+  String? _downloadUrl;
+  int? _downloadBytes;
+  String? _updateError;
 
   @override
   void initState() {
@@ -70,6 +85,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _contactOwner() async {
+    final uri = Uri.parse('https://wa.me/27728582891');
+
+    try {
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!opened && mounted) {
+        _message('Could not open WhatsApp.');
+      }
+    } catch (_) {
+      if (mounted) _message('Could not open WhatsApp.');
+    }
+  }
+
   Future<void> _copyDeviceId() async {
     if (_deviceId == 'Loading...') return;
 
@@ -90,9 +122,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final client = HttpClient();
 
     try {
-      final uri = Uri.parse(
-        '$panelUrl$trialEndpoint',
-      );
+      final uri = Uri.parse('$panelUrl$trialEndpoint');
 
       final request = await client
           .postUrl(uri)
@@ -129,20 +159,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           data = decoded;
         }
       } catch (_) {
-        throw Exception(
-          'The panel returned an invalid response.',
-        );
+        throw Exception('The panel returned an invalid response.');
       }
 
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           data['success'] != true) {
-        final serverMessage =
-            data['message'] ??
-            data['error'] ??
-            'Trial activation was rejected.';
-
-        throw Exception(serverMessage.toString());
+        throw Exception(
+          (data['message'] ??
+                  data['error'] ??
+                  'Trial activation was rejected.')
+              .toString(),
+        );
       }
 
       return data;
@@ -159,7 +187,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     showDialog<void>(
       context: context,
-      barrierDismissible: false,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, updateDialog) {
           return AlertDialog(
@@ -170,29 +197,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 TextField(
                   controller: controller,
                   enabled: !isLoading,
-                  textCapitalization:
-                      TextCapitalization.characters,
+                  textCapitalization: TextCapitalization.characters,
                   style: const TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     hintText: 'Enter your PRIME trial code',
-                    hintStyle: const TextStyle(color: muted),
-                    enabledBorder: const OutlineInputBorder(
+                    hintStyle: TextStyle(color: muted),
+                    enabledBorder: OutlineInputBorder(
                       borderSide: BorderSide(color: blue),
                     ),
-                    focusedBorder: const OutlineInputBorder(
-                      borderSide: BorderSide(color: blue),
-                    ),
-                    disabledBorder: const OutlineInputBorder(
-                      borderSide: BorderSide(color: muted),
+                    focusedBorder: OutlineInputBorder(
+                      borderSide: BorderSide(color: cyan),
                     ),
                   ),
                 ),
-
                 if (errorMessage != null) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -203,23 +224,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ],
-
                 if (isLoading) ...[
                   const SizedBox(height: 18),
-                  const Center(
-                    child: CircularProgressIndicator(
-                      color: blue,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Center(
-                    child: Text(
-                      'Contacting PRIME NET panel...',
-                      style: TextStyle(
-                        color: muted,
-                        fontSize: 12,
-                      ),
-                    ),
+                  const CircularProgressIndicator(color: blue),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Contacting PRIME NET panel...',
+                    style: TextStyle(color: muted, fontSize: 12),
                   ),
                 ],
               ],
@@ -238,18 +249,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         final code =
                             controller.text.trim().toUpperCase();
 
-                        if (code.isEmpty) {
+                        if (code.isEmpty || !code.startsWith('PRIME-')) {
                           updateDialog(() {
-                            errorMessage =
-                                'Please enter your trial code.';
-                          });
-                          return;
-                        }
-
-                        if (!code.startsWith('PRIME-')) {
-                          updateDialog(() {
-                            errorMessage =
-                                'Your code must start with PRIME-.';
+                            errorMessage = code.isEmpty
+                                ? 'Please enter your trial code.'
+                                : 'Your code must start with PRIME-.';
                           });
                           return;
                         }
@@ -260,9 +264,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
 
                         try {
-                          final result =
-                              await _sendTrialCode(code);
-
+                          final result = await _sendTrialCode(code);
                           final prefs =
                               await SharedPreferences.getInstance();
 
@@ -270,12 +272,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             'primenet_trial_code',
                             code,
                           );
-
                           await prefs.setString(
                             'primenet_trial_activation',
                             jsonEncode(result),
                           );
-
                           await prefs.setBool(
                             'primenet_trial_activated',
                             true,
@@ -284,10 +284,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (!mounted) return;
 
                           Navigator.pop(dialogContext);
-
-                          _message(
-                            'Trial code accepted by PRIME NET panel.',
-                          );
+                          _message('Trial code accepted by PRIME NET panel.');
                         } catch (error) {
                           updateDialog(() {
                             isLoading = false;
@@ -315,43 +312,433 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ).then((_) => controller.dispose());
   }
 
+  Future<void> _checkUpdates() async {
+    if (_checkingUpdates) return;
+
+    setState(() {
+      _checkingUpdates = true;
+      _updateError = null;
+    });
+
+    final client = HttpClient();
+
+    try {
+      final request = await client.getUrl(
+        Uri.parse(releasesApi),
+      );
+
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'PrimeNet-VPN-App',
+      );
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/vnd.github+json',
+      );
+
+      final response = await request.close().timeout(
+        const Duration(seconds: 25),
+      );
+
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 25));
+
+      if (response.statusCode != 200) {
+        throw Exception(
+          'Could not check GitHub releases (${response.statusCode}).',
+        );
+      }
+
+      final release = jsonDecode(body) as Map<String, dynamic>;
+      final assets = release['assets'] as List<dynamic>? ?? [];
+
+      Map<String, dynamic>? apk;
+
+      for (final item in assets) {
+        if (item is Map<String, dynamic>) {
+          final name = (item['name'] ?? '').toString().toLowerCase();
+
+          if (name.endsWith('.apk')) {
+            apk = item;
+            break;
+          }
+        }
+      }
+
+      if (apk == null) {
+        throw Exception(
+          'No APK was found in the latest GitHub release.',
+        );
+      }
+
+      final tag = (release['tag_name'] ?? '').toString();
+      final version = tag.replaceFirst(RegExp(r'^[vV]'), '');
+      final url = (apk['browser_download_url'] ?? '').toString();
+      final bytes = (apk['size'] as num?)?.toInt() ?? 0;
+
+      if (url.isEmpty) {
+        throw Exception('The release APK has no download link.');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _latestVersion = version;
+        _downloadUrl = url;
+        _downloadBytes = bytes;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _updateError = error
+              .toString()
+              .replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      client.close(force: true);
+
+      if (mounted) {
+        setState(() => _checkingUpdates = false);
+      }
+    }
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes <= 0) return 'Size unavailable';
+
+    final mb = bytes / (1024 * 1024);
+
+    if (mb >= 1024) {
+      return '${(mb / 1024).toStringAsFixed(2)} GB';
+    }
+
+    return '${mb.toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _downloadUpdate() async {
+    final url = _downloadUrl;
+
+    if (url == null || url.isEmpty) {
+      _message('Check for updates first.');
+      return;
+    }
+
+    final uri = Uri.tryParse(url);
+
+    if (uri == null || uri.scheme != 'https') {
+      _message('The APK download link is invalid.');
+      return;
+    }
+
+    try {
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!opened && mounted) {
+        _message('Could not open the APK download link.');
+      }
+    } catch (_) {
+      if (mounted) _message('Could not start the download.');
+    }
+  }
+
   Widget _card({
     required Widget child,
-    EdgeInsets padding = const EdgeInsets.all(20),
+    EdgeInsets padding = const EdgeInsets.all(19),
   }) {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
         color: card,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(21),
         border: Border.all(
-          color: blue.withOpacity(0.10),
+          color: blue.withOpacity(0.48),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: blue.withOpacity(0.12),
+            blurRadius: 17,
+          ),
+        ],
       ),
       child: child,
     );
   }
 
-  Widget _heading(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: 15,
-        fontWeight: FontWeight.bold,
+  Widget _settingTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: _card(
+        child: Row(
+          children: [
+            Container(
+              width: 53,
+              height: 53,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  colors: [blue, Color(0xFF0754A6)],
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: Colors.white,
+                size: 27,
+              ),
+            ),
+            const SizedBox(width: 17),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 17,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right,
+              color: cyan,
+              size: 27,
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  void _showThemeDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: card,
+        title: const Text(
+          'App theme',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: const Row(
+          children: [
+            Icon(Icons.dark_mode, color: cyan, size: 30),
+            SizedBox(width: 13),
+            Expanded(
+              child: Text(
+                'Dark theme is currently the only available theme.',
+                style: TextStyle(
+                  color: Colors.white70,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showUpdatePage() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: background,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(25),
+        ),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, updateSheet) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                22,
+                24,
+                22,
+                MediaQuery.of(context).viewInsets.bottom + 30,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Update VPN',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    _card(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'PrimeNet VPN',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'v$installedVersion     Installed',
+                            style: const TextStyle(
+                              color: muted,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    if (_latestVersion != null)
+                      _card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'PrimeNet VPN v$_latestVersion',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _latestVersion == installedVersion
+                                  ? 'Already installed'
+                                  : 'Update available',
+                              style: const TextStyle(
+                                color: cyan,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Download size: ${_formatSize(_downloadBytes ?? 0)}',
+                              style: const TextStyle(color: muted),
+                            ),
+                            if (_latestVersion != installedVersion) ...[
+                              const SizedBox(height: 16),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  onPressed: _downloadUpdate,
+                                  icon: const Icon(Icons.download),
+                                  label: const Text('DOWNLOAD UPDATE'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: blue,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.all(14),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    if (_updateError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        _updateError!,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 17),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _checkingUpdates
+                            ? null
+                            : () async {
+                                updateSheet(() {});
+                                await _checkUpdates();
+                                updateSheet(() {});
+                              },
+                        icon: _checkingUpdates
+                            ? const SizedBox(
+                                width: 17,
+                                height: 17,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: cyan,
+                                ),
+                              )
+                            : const Icon(Icons.refresh),
+                        label: Text(
+                          _checkingUpdates
+                              ? 'CHECKING...'
+                              : 'CHECK FOR UPDATES',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: cyan,
+                          side: const BorderSide(color: blue),
+                          padding: const EdgeInsets.all(14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'The APK download opens through Android. '
+                      'You must confirm installation.',
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = PrimeNetThemeScope.of(context);
-
     return Scaffold(
       backgroundColor: background,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
+          padding: const EdgeInsets.fromLTRB(19, 20, 19, 30),
           children: [
             const Text(
               'Settings',
@@ -361,231 +748,136 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 fontWeight: FontWeight.bold,
               ),
             ),
+            const SizedBox(height: 24),
+
+            _settingTile(
+              icon: Icons.vpn_key,
+              title: 'Device ID',
+              subtitle: 'Tap here to copy your Device ID',
+              onTap: _copyDeviceId,
+            ),
+
+            const SizedBox(height: 15),
+
+            _settingTile(
+              icon: Icons.download_rounded,
+              title: 'Update VPN',
+              subtitle: 'Check for new PrimeNet VPN versions',
+              onTap: _showUpdatePage,
+            ),
+
+            const SizedBox(height: 15),
+
+            _settingTile(
+              icon: Icons.palette_outlined,
+              title: 'Theme',
+              subtitle: 'Dark theme is currently available',
+              onTap: _showThemeDialog,
+            ),
+
+            const SizedBox(height: 15),
+
+            _settingTile(
+              icon: Icons.chat,
+              title: 'Contact Owner',
+              subtitle: 'For help, contact the owner on WhatsApp',
+              onTap: _contactOwner,
+            ),
 
             const SizedBox(height: 25),
 
-            // DATA LIMIT
             _card(
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Data limit',
-                    style: TextStyle(
-                      color: muted,
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Awaiting activation',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 25,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(20),
-                    child: const LinearProgressIndicator(
-                      value: 0,
-                      minHeight: 10,
-                      backgroundColor: Color(0xFF28527C),
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(blue),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  const Text(
-                    'Usage will appear after account activation.',
-                    style: TextStyle(
-                      color: muted,
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 22),
-
-            // EXPIRY AND THEME
-            Row(
-              children: [
-                Expanded(
-                  child: _card(
-                    padding: const EdgeInsets.all(18),
-                    child: const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Expiry date',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        SizedBox(height: 18),
-                        Text(
-                          'Not activated',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _card(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Theme',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                theme.darkMode ? 'Dark' : 'Light',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            Switch(
-                              value: theme.darkMode,
-                              activeThumbColor: blue,
-                              onChanged: theme.onThemeChanged,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 24),
-
-            // TRIAL CODE
-            _card(
-              padding: const EdgeInsets.all(22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
                       CircleAvatar(
-                        radius: 25,
                         backgroundColor: Color(0xFF174B80),
                         child: Icon(
                           Icons.key,
-                          color: blue,
-                          size: 27,
+                          color: cyan,
                         ),
                       ),
-                      SizedBox(width: 16),
+                      SizedBox(width: 13),
                       Text(
                         'Trial code',
                         style: TextStyle(
                           color: Colors.white,
-                          fontSize: 19,
+                          fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   const Text(
-                    'Your Device is not Activated yet? '
-                    'No problem enter a Trial code starts with PRIME- '
-                    'from your Seller',
+                    'Enter the PRIME- trial code provided by your seller '
+                    'to activate your device.',
                     style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 14,
-                      height: 1.6,
+                      color: muted,
+                      height: 1.5,
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 17),
                   SizedBox(
                     width: double.infinity,
-                    height: 54,
                     child: OutlinedButton(
                       onPressed: _showTrialDialog,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: blue,
-                        side: const BorderSide(
-                          color: blue,
-                          width: 1.5,
-                        ),
-                        shape: const StadiumBorder(),
+                        foregroundColor: cyan,
+                        side: const BorderSide(color: blue),
+                        padding: const EdgeInsets.all(14),
                       ),
-                      child: const Text(
-                        'Enter trial code',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+                      child: const Text('ENTER TRIAL CODE'),
                     ),
                   ),
                 ],
               ),
             ),
 
-            const SizedBox(height: 28),
+            const SizedBox(height: 25),
 
-            _heading('Device ID'),
-
-            const SizedBox(height: 15),
-
-            InkWell(
-              onTap: _copyDeviceId,
-              borderRadius: BorderRadius.circular(18),
-              child: _card(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 22,
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.copy_rounded,
-                      color: blue,
-                      size: 29,
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Your Device ID',
+                    style: TextStyle(
+                      color: white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
                     ),
-                    const SizedBox(width: 20),
-                    Expanded(
-                      child: Text(
-                        _deviceId == 'Loading...'
-                            ? 'Loading Device ID...'
-                            : 'Tap here to copy your device ID',
-                        style: const TextStyle(
-                          color: muted,
-                          fontSize: 14,
-                        ),
-                      ),
+                  ),
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    _deviceId,
+                    style: const TextStyle(
+                      color: cyan,
+                      fontSize: 12,
                     ),
-                  ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Send this ID to the owner to activate your device.',
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
+            const Center(
+              child: Text(
+                'PrimeNet VPN',
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 12,
                 ),
               ),
             ),
