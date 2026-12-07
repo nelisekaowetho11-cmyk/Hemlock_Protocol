@@ -845,7 +845,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const Text(
                     'Your Device ID',
                     style: TextStyle(
-                      color: white,
+                      color: Colors.white,,
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                     ),
