@@ -38,7 +38,7 @@ class GuideScreen extends StatelessWidget {
                 ),
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: blue.withValues(alpha: 0.35),
+                  color: blue.withOpacity(0.35),
                 ),
               ),
               child: const Column(
@@ -119,7 +119,7 @@ class GuideScreen extends StatelessWidget {
                 color: panel,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: gold.withValues(alpha: 0.45),
+                  color: gold.withOpacity(0.45),
                 ),
               ),
               child: const Row(
@@ -159,7 +159,7 @@ class _SectionTitle extends StatelessWidget {
       child: Text(
         title,
         style: const TextStyle(
-          color: Color(0xFF00C8FF),
+          color: GuideScreen.cyan,
           fontSize: 12,
           fontWeight: FontWeight.bold,
           letterSpacing: 1.5,
@@ -188,10 +188,10 @@ class _GuideCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF101F36),
+        color: GuideScreen.panel,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: const Color(0xFF168CFF).withValues(alpha: 0.16),
+          color: GuideScreen.blue.withOpacity(0.16),
         ),
       ),
       child: Row(
@@ -201,10 +201,14 @@ class _GuideCard extends StatelessWidget {
             width: 43,
             height: 43,
             decoration: BoxDecoration(
-              color: const Color(0xFF168CFF).withValues(alpha: 0.13),
+              color: GuideScreen.blue.withOpacity(0.13),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: const Color(0xFF00C8FF), size: 23),
+            child: Icon(
+              icon,
+              color: GuideScreen.cyan,
+              size: 23,
+            ),
           ),
           const SizedBox(width: 13),
           Expanded(
@@ -223,7 +227,7 @@ class _GuideCard extends StatelessWidget {
                 Text(
                   description,
                   style: const TextStyle(
-                    color: Color(0xFF8FA5C2),
+                    color: GuideScreen.muted,
                     fontSize: 13,
                     height: 1.5,
                   ),
