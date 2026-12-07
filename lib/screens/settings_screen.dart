@@ -21,7 +21,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const Color background = Color(0xFF071224);
   static const Color card = Color(0xFF101F36);
   static const Color muted = Color(0xFF8FA5C2);
-  static const Color gold = Color(0xFFD3AB4B);
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
@@ -29,7 +28,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
-  // Keep this in sync with version in pubspec.yaml.
   static const String installedVersion = '1.1.0';
 
   static const String releasesApi =
@@ -98,7 +96,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _message('Could not open WhatsApp.');
       }
     } catch (_) {
-      if (mounted) _message('Could not open WhatsApp.');
+      if (mounted) {
+        _message('Could not open WhatsApp.');
+      }
     }
   }
 
@@ -265,6 +265,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                         try {
                           final result = await _sendTrialCode(code);
+
                           final prefs =
                               await SharedPreferences.getInstance();
 
@@ -272,20 +273,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             'primenet_trial_code',
                             code,
                           );
+
                           await prefs.setString(
                             'primenet_trial_activation',
                             jsonEncode(result),
                           );
+
                           await prefs.setBool(
                             'primenet_trial_activated',
                             true,
                           );
 
-                          if (!mounted) return;
+                          if (!mounted || !dialogContext.mounted) {
+                            return;
+                          }
 
                           Navigator.pop(dialogContext);
-                          _message('Trial code accepted by PRIME NET panel.');
+
+                          _message(
+                            'Trial code accepted by PRIME NET panel.',
+                          );
                         } catch (error) {
+                          if (!dialogContext.mounted) return;
+
                           updateDialog(() {
                             isLoading = false;
                             errorMessage = error
@@ -331,6 +341,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         HttpHeaders.userAgentHeader,
         'PrimeNet-VPN-App',
       );
+
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/vnd.github+json',
@@ -443,7 +454,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _message('Could not open the APK download link.');
       }
     } catch (_) {
-      if (mounted) _message('Could not start the download.');
+      if (mounted) {
+        _message('Could not start the download.');
+      }
     }
   }
 
@@ -457,11 +470,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         color: card,
         borderRadius: BorderRadius.circular(21),
         border: Border.all(
-          color: blue.withOpacity(0.48),
+          color: blue.withValues(alpha: 0.48),
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withOpacity(0.12),
+            color: blue.withValues(alpha: 0.12),
             blurRadius: 17,
           ),
         ],
@@ -535,7 +548,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _showThemeDialog() {
     showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         backgroundColor: card,
         title: const Text(
           'App theme',
@@ -558,7 +571,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('OK'),
           ),
         ],
@@ -687,9 +700,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onPressed: _checkingUpdates
                             ? null
                             : () async {
-                                updateSheet(() {});
                                 await _checkUpdates();
-                                updateSheet(() {});
+
+                                if (context.mounted) {
+                                  updateSheet(() {});
+                                }
                               },
                         icon: _checkingUpdates
                             ? const SizedBox(
@@ -749,43 +764,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 24),
-
             _settingTile(
               icon: Icons.vpn_key,
               title: 'Device ID',
               subtitle: 'Tap here to copy your Device ID',
               onTap: _copyDeviceId,
             ),
-
             const SizedBox(height: 15),
-
             _settingTile(
               icon: Icons.download_rounded,
               title: 'Update VPN',
               subtitle: 'Check for new PrimeNet VPN versions',
               onTap: _showUpdatePage,
             ),
-
             const SizedBox(height: 15),
-
             _settingTile(
               icon: Icons.palette_outlined,
               title: 'Theme',
               subtitle: 'Dark theme is currently available',
               onTap: _showThemeDialog,
             ),
-
             const SizedBox(height: 15),
-
             _settingTile(
               icon: Icons.chat,
               title: 'Contact Owner',
               subtitle: 'For help, contact the owner on WhatsApp',
               onTap: _contactOwner,
             ),
-
             const SizedBox(height: 25),
-
             _card(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -835,9 +841,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ),
-
             const SizedBox(height: 25),
-
             _card(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -845,7 +849,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const Text(
                     'Your Device ID',
                     style: TextStyle(
-                      color: Colors.white,,
+                      color: Colors.white,
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                     ),
@@ -869,9 +873,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ),
-
             const SizedBox(height: 20),
-
             const Center(
               child: Text(
                 'PrimeNet VPN',
