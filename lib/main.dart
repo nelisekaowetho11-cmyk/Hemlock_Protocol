@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/guide_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,7 +33,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PRIME NET VPN',
+      title: 'PrimeNet VPN',
       debugShowCheckedModeBanner: false,
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
       darkTheme: ThemeData(
@@ -104,6 +105,7 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
         index: selectedIndex,
         children: const [
           HomeScreen(),
+          GuideScreen(),
           SettingsScreen(),
         ],
       ),
@@ -119,6 +121,11 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
             label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.menu_book_outlined),
+            selectedIcon: Icon(Icons.menu_book),
+            label: 'Guide',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
