@@ -16,12 +16,12 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  static const Color blue = Color(0xFF168CFF);
-  static const Color cyan = Color(0xFF00C8FF);
-  static const Color background = Color(0xFF071224);
-  static const Color card = Color(0xFF101F36);
-  static const Color muted = Color(0xFF8FA5C2);
-  static const Color gold = Color(0xFFD3AB4B);
+  static const Color blue = Color(0xFF087BFF);
+  static const Color cyan = Color(0xFF00D9FF);
+  static const Color background = Color(0xFF020B25);
+  static const Color card = Color(0xFF08265B);
+  static const Color muted = Color(0xFF9CB9E5);
+  static const Color gold = Color(0xFFFFB900);
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
@@ -29,7 +29,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
-  // Keep this equal to the version in pubspec.yaml.
   static const String installedVersion = '1.1.0';
 
   static const String releasesApi =
@@ -90,13 +89,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _message(String message) {
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: card,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: card,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   Future<void> _contactOwner() async {
@@ -174,6 +175,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final decoded = jsonDecode(responseBody);
+
         if (decoded is Map<String, dynamic>) {
           data = decoded;
         }
@@ -213,17 +215,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
           return AlertDialog(
             backgroundColor: card,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(23),
+              side: BorderSide(
+                color: cyan.withValues(alpha: 0.35),
+              ),
             ),
             title: const Row(
               children: [
-                Icon(Icons.vpn_key_rounded, color: cyan),
+                Icon(
+                  Icons.vpn_key_rounded,
+                  color: cyan,
+                ),
                 SizedBox(width: 10),
-                Text(
-                  'Activate account',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
+                Expanded(
+                  child: Text(
+                    'Activate account',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
@@ -264,12 +274,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(13),
                       borderSide: BorderSide(
-                        color: blue.withOpacity(0.5),
+                        color: blue.withValues(alpha: 0.5),
                       ),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(13),
-                      borderSide: const BorderSide(color: cyan),
+                      borderSide: const BorderSide(
+                        color: cyan,
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
@@ -285,10 +298,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
                 if (isLoading) ...[
                   const SizedBox(height: 18),
-                  const CircularProgressIndicator(color: blue),
+                  const CircularProgressIndicator(
+                    color: gold,
+                  ),
                   const SizedBox(height: 10),
                   const Text(
-                    'Contacting PRIME NET panel...',
+                    'Contacting PrimeNet panel...',
                     style: TextStyle(
                       color: muted,
                       fontSize: 12,
@@ -302,7 +317,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: isLoading
                     ? null
                     : () => Navigator.pop(dialogContext),
-                child: const Text('CANCEL'),
+                child: const Text(
+                  'CANCEL',
+                  style: TextStyle(color: muted),
+                ),
               ),
               ElevatedButton(
                 onPressed: isLoading
@@ -356,7 +374,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Navigator.pop(dialogContext);
 
                           _message(
-                            'Trial code accepted by PRIME NET panel.',
+                            'Trial code accepted by PrimeNet panel.',
                           );
                         } catch (error) {
                           if (!dialogContext.mounted) return;
@@ -372,6 +390,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: blue,
                   foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
                 ),
                 child: isLoading
                     ? const SizedBox(
@@ -391,7 +412,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ).then((_) => controller.dispose());
   }
 
-  // Supports versions such as 1.2.0 and v1.2.0.
   List<int>? _versionParts(String version) {
     final match = RegExp(
       r'^\s*v?(\d+)\.(\d+)\.(\d+)(?:[+-].*)?\s*$',
@@ -407,7 +427,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
-  // Returns 1 if a is newer, -1 if older, 0 if equal.
   int _compareVersions(String a, String b) {
     final first = _versionParts(a);
     final second = _versionParts(b);
@@ -487,11 +506,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       String? selectedUrl;
       int selectedBytes = 0;
 
-      // Search published releases for the newest valid APK.
       for (final releaseItem in decoded) {
-        if (releaseItem is! Map<String, dynamic>) {
-          continue;
-        }
+        if (releaseItem is! Map<String, dynamic>) continue;
 
         if (releaseItem['draft'] == true ||
             releaseItem['prerelease'] == true) {
@@ -513,16 +529,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (assets is! List) continue;
 
         for (final assetItem in assets) {
-          if (assetItem is! Map<String, dynamic>) {
-            continue;
-          }
+          if (assetItem is! Map<String, dynamic>) continue;
 
           final name =
               (assetItem['name'] ?? '').toString();
 
-          if (!name.toLowerCase().endsWith('.apk')) {
-            continue;
-          }
+          if (!name.toLowerCase().endsWith('.apk')) continue;
 
           final url =
               (assetItem['browser_download_url'] ?? '')
@@ -537,11 +549,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           }
 
           if (selectedVersion == null ||
-              _compareVersions(
-                    version,
-                    selectedVersion,
-                  ) >
-                  0) {
+              _compareVersions(version, selectedVersion) > 0) {
             selectedVersion = version;
             selectedUrl = url;
             selectedBytes =
@@ -636,11 +644,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: card,
-        borderRadius: BorderRadius.circular(19),
-        border: Border.all(
-          color: blue.withOpacity(0.25),
+        gradient: const LinearGradient(
+          colors: [
+            Color(0xFF0A3470),
+            Color(0xFF061B43),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
         ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: cyan.withValues(alpha: 0.23),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: blue.withValues(alpha: 0.10),
+            blurRadius: 17,
+          ),
+        ],
       ),
       child: child,
     );
@@ -655,7 +676,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(17),
+      borderRadius: BorderRadius.circular(18),
       child: _card(
         padding: const EdgeInsets.symmetric(
           horizontal: 15,
@@ -667,8 +688,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: blue.withOpacity(0.13),
-                borderRadius: BorderRadius.circular(14),
+                color: blue.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(
+                  color: iconColor.withValues(alpha: 0.25),
+                ),
               ),
               child: Icon(
                 icon,
@@ -703,7 +727,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const Icon(
               Icons.chevron_right_rounded,
-              color: muted,
+              color: cyan,
               size: 25,
             ),
           ],
@@ -719,6 +743,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: card,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
+          side: BorderSide(
+            color: cyan.withValues(alpha: 0.3),
+          ),
         ),
         title: const Text(
           'App theme',
@@ -746,7 +773,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('OK'),
+            child: const Text(
+              'OK',
+              style: TextStyle(color: cyan),
+            ),
           ),
         ],
       ),
@@ -810,7 +840,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             width: 48,
                             height: 48,
                             decoration: BoxDecoration(
-                              color: gold.withOpacity(0.13),
+                              color: gold.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(14),
                             ),
                             child: const Icon(
@@ -835,7 +865,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 SizedBox(height: 5),
                                 Text(
-                                  'v$installedVersion  •  Installed',
+                                  'v$installedVersion • Installed',
                                   style: TextStyle(
                                     color: muted,
                                     fontSize: 12,
@@ -919,7 +949,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     padding: const EdgeInsets.all(15),
                                     shape: RoundedRectangleBorder(
                                       borderRadius:
-                                          BorderRadius.circular(12),
+                                          BorderRadius.circular(13),
                                     ),
                                   ),
                                 ),
@@ -988,7 +1018,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           side: const BorderSide(color: blue),
                           padding: const EdgeInsets.all(15),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(13),
                           ),
                         ),
                       ),
@@ -1021,23 +1051,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(19, 20, 19, 30),
           children: [
-            const Text(
-              'Settings',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 27,
-                fontWeight: FontWeight.bold,
+            const Center(
+              child: Icon(
+                Icons.workspace_premium_rounded,
+                color: gold,
+                size: 43,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Center(
+              child: Text(
+                'SETTINGS',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 27,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.2,
+                ),
               ),
             ),
             const SizedBox(height: 7),
-            const Text(
-              'Manage your PrimeNet VPN application.',
-              style: TextStyle(
-                color: muted,
-                fontSize: 13,
+            const Center(
+              child: Text(
+                'Manage your PrimeNet VPN application.',
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 13,
+                ),
               ),
             ),
-            const SizedBox(height: 23),
+            const SizedBox(height: 24),
 
             _card(
               child: Row(
@@ -1046,7 +1089,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     width: 53,
                     height: 53,
                     decoration: BoxDecoration(
-                      color: gold.withOpacity(0.13),
+                      color: gold.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: const Icon(
@@ -1070,7 +1113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         SizedBox(height: 5),
                         Text(
-                          'Your VPN application settings',
+                          'Premium application settings',
                           style: TextStyle(
                             color: muted,
                             fontSize: 11,
@@ -1088,7 +1131,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
 
-            const SizedBox(height: 26),
+            const SizedBox(height: 27),
             const _SectionHeading('GENERAL SETTINGS'),
 
             _settingTile(
@@ -1126,7 +1169,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               iconColor: gold,
             ),
 
-            const SizedBox(height: 27),
+            const SizedBox(height: 28),
             const _SectionHeading('ACCOUNT ACTIVATION'),
 
             _card(
@@ -1177,7 +1220,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.all(15),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(13),
                         ),
                       ),
                     ),
@@ -1186,7 +1229,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
 
-            const SizedBox(height: 25),
+            const SizedBox(height: 27),
             const _SectionHeading('YOUR DEVICE'),
 
             _card(
@@ -1217,7 +1260,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
                       color: background,
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: blue.withValues(alpha: 0.3),
+                      ),
                     ),
                     child: SelectableText(
                       _deviceId,
@@ -1258,14 +1304,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
 
-            const SizedBox(height: 25),
+            const SizedBox(height: 27),
             const Center(
               child: Column(
                 children: [
                   Icon(
                     Icons.workspace_premium_rounded,
                     color: gold,
-                    size: 25,
+                    size: 27,
                   ),
                   SizedBox(height: 7),
                   Text(
@@ -1334,5 +1380,5 @@ class _SectionHeading extends StatelessWidget {
 }
 
 class SettingsScreenColors {
-  static const Color cyan = Color(0xFF00C8FF);
+  static const Color cyan = Color(0xFF00D9FF);
 }
