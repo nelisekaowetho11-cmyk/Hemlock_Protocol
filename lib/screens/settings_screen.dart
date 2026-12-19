@@ -29,11 +29,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
+  // Keep this equal to the version in pubspec.yaml.
   static const String installedVersion = '1.1.0';
 
   static const String releasesApi =
       'https://api.github.com/repos/'
-      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases/latest';
+      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases?per_page=20';
 
   String _deviceId = 'Loading...';
 
@@ -43,6 +44,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _downloadUrl;
   int? _downloadBytes;
   String? _updateError;
+
+  bool get _hasNewerVersion {
+    if (_latestVersion == null) return false;
+    return _compareVersions(_latestVersion!, installedVersion) > 0;
+  }
 
   @override
   void initState() {
@@ -74,7 +80,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _deviceId = 'Unable to load Device ID');
+        setState(() {
+          _deviceId = 'Unable to load Device ID';
+        });
       }
     }
   }
@@ -104,9 +112,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _message('Could not open WhatsApp.');
       }
     } catch (_) {
-      if (mounted) {
-        _message('Could not open WhatsApp.');
-      }
+      if (mounted) _message('Could not open WhatsApp.');
     }
   }
 
@@ -150,12 +156,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'application/json',
       );
 
-      request.write(
-        jsonEncode({
-          'trial_code': code.trim().toUpperCase(),
-          'device_id': _deviceId,
-        }),
-      );
+      request.write(jsonEncode({
+        'trial_code': code.trim().toUpperCase(),
+        'device_id': _deviceId,
+      }));
 
       final response = await request
           .close()
@@ -170,7 +174,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final decoded = jsonDecode(responseBody);
-
         if (decoded is Map<String, dynamic>) {
           data = decoded;
         }
@@ -324,7 +327,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
 
                         try {
-                          final result = await _sendTrialCode(code);
+                          final result =
+                              await _sendTrialCode(code);
 
                           final prefs =
                               await SharedPreferences.getInstance();
@@ -387,6 +391,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ).then((_) => controller.dispose());
   }
 
+  // Supports versions such as 1.2.0 and v1.2.0.
+  List<int>? _versionParts(String version) {
+    final match = RegExp(
+      r'^\s*v?(\d+)\.(\d+)\.(\d+)(?:[+-].*)?\s*$',
+      caseSensitive: false,
+    ).firstMatch(version);
+
+    if (match == null) return null;
+
+    return [
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+    ];
+  }
+
+  // Returns 1 if a is newer, -1 if older, 0 if equal.
+  int _compareVersions(String a, String b) {
+    final first = _versionParts(a);
+    final second = _versionParts(b);
+
+    if (first == null || second == null) return 0;
+
+    for (int i = 0; i < 3; i++) {
+      if (first[i] > second[i]) return 1;
+      if (first[i] < second[i]) return -1;
+    }
+
+    return 0;
+  }
+
   Future<void> _checkUpdates() async {
     if (_checkingUpdates) return;
 
@@ -395,7 +430,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _updateError = null;
     });
 
-    final client = HttpClient();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
 
     try {
       final request = await client
@@ -421,68 +457,119 @@ class _SettingsScreenState extends State<SettingsScreen> {
           .join()
           .timeout(const Duration(seconds: 25));
 
+      if (response.statusCode == 404) {
+        throw Exception(
+          'No published GitHub Releases were found. '
+          'Your workflow must publish a Release.',
+        );
+      }
+
+      if (response.statusCode == 403) {
+        throw Exception(
+          'GitHub temporarily limited requests. '
+          'Please try again later.',
+        );
+      }
+
       if (response.statusCode != 200) {
         throw Exception(
-          'Could not check GitHub releases '
-          '(${response.statusCode}).',
+          'GitHub returned error ${response.statusCode}.',
         );
       }
 
       final decoded = jsonDecode(body);
 
-      if (decoded is! Map<String, dynamic>) {
-        throw Exception('Invalid GitHub release response.');
+      if (decoded is! List) {
+        throw Exception('Invalid GitHub releases response.');
       }
 
-      final release = decoded;
-      final assets = release['assets'] as List<dynamic>? ?? [];
+      String? selectedVersion;
+      String? selectedUrl;
+      int selectedBytes = 0;
 
-      Map<String, dynamic>? apk;
+      // Search published releases for the newest valid APK.
+      for (final releaseItem in decoded) {
+        if (releaseItem is! Map<String, dynamic>) {
+          continue;
+        }
 
-      for (final item in assets) {
-        if (item is Map<String, dynamic>) {
+        if (releaseItem['draft'] == true ||
+            releaseItem['prerelease'] == true) {
+          continue;
+        }
+
+        final tag =
+            (releaseItem['tag_name'] ?? '').toString();
+
+        final version = tag.replaceFirst(
+          RegExp(r'^[vV]'),
+          '',
+        );
+
+        if (_versionParts(version) == null) continue;
+
+        final assets = releaseItem['assets'];
+
+        if (assets is! List) continue;
+
+        for (final assetItem in assets) {
+          if (assetItem is! Map<String, dynamic>) {
+            continue;
+          }
+
           final name =
-              (item['name'] ?? '').toString().toLowerCase();
+              (assetItem['name'] ?? '').toString();
 
-          if (name.endsWith('.apk')) {
-            apk = item;
-            break;
+          if (!name.toLowerCase().endsWith('.apk')) {
+            continue;
+          }
+
+          final url =
+              (assetItem['browser_download_url'] ?? '')
+                  .toString();
+
+          final uri = Uri.tryParse(url);
+
+          if (uri == null ||
+              uri.scheme != 'https' ||
+              uri.host != 'github.com') {
+            continue;
+          }
+
+          if (selectedVersion == null ||
+              _compareVersions(
+                    version,
+                    selectedVersion,
+                  ) >
+                  0) {
+            selectedVersion = version;
+            selectedUrl = url;
+            selectedBytes =
+                (assetItem['size'] as num?)?.toInt() ?? 0;
           }
         }
       }
 
-      if (apk == null) {
+      if (selectedVersion == null || selectedUrl == null) {
         throw Exception(
-          'No APK was found in the latest GitHub release.',
+          'No published release with a valid APK was found. '
+          'Attach an APK file to a GitHub Release.',
         );
-      }
-
-      final tag = (release['tag_name'] ?? '').toString();
-      final version = tag.replaceFirst(
-        RegExp(r'^[vV]'),
-        '',
-      );
-
-      final url =
-          (apk['browser_download_url'] ?? '').toString();
-
-      final bytes =
-          (apk['size'] as num?)?.toInt() ?? 0;
-
-      if (url.isEmpty) {
-        throw Exception('The release APK has no download link.');
       }
 
       if (!mounted) return;
 
       setState(() {
-        _latestVersion = version;
-        _downloadUrl = url;
-        _downloadBytes = bytes;
+        _latestVersion = selectedVersion;
+        _downloadUrl = selectedUrl;
+        _downloadBytes = selectedBytes;
       });
     } catch (error) {
       if (mounted) {
         setState(() {
+          _latestVersion = null;
+          _downloadUrl = null;
+          _downloadBytes = null;
           _updateError = error
               .toString()
               .replaceFirst('Exception: ', '');
@@ -519,7 +606,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final uri = Uri.tryParse(url);
 
-    if (uri == null || uri.scheme != 'https') {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'github.com') {
       _message('The APK download link is invalid.');
       return;
     }
@@ -763,6 +852,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
+
                     if (_latestVersion != null)
                       _card(
                         child: Column(
@@ -789,11 +879,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             const SizedBox(height: 9),
                             Text(
-                              _latestVersion == installedVersion
-                                  ? 'Same version as installed'
-                                  : 'A different version is available',
-                              style: const TextStyle(
-                                color: cyan,
+                              _hasNewerVersion
+                                  ? 'A new update is available!'
+                                  : _compareVersions(
+                                        _latestVersion!,
+                                        installedVersion,
+                                      ) ==
+                                      0
+                                      ? 'You are using the latest version.'
+                                      : 'The published release is older than this installed version.',
+                              style: TextStyle(
+                                color: _hasNewerVersion
+                                    ? gold
+                                    : cyan,
                                 fontSize: 13,
                               ),
                             ),
@@ -805,7 +903,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 fontSize: 12,
                               ),
                             ),
-                            if (_latestVersion != installedVersion) ...[
+                            if (_hasNewerVersion) ...[
                               const SizedBox(height: 16),
                               SizedBox(
                                 width: double.infinity,
@@ -830,16 +928,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ],
                         ),
                       ),
+
                     if (_updateError != null) ...[
                       const SizedBox(height: 12),
-                      Text(
-                        _updateError!,
-                        style: const TextStyle(
-                          color: Colors.redAccent,
-                          fontSize: 12,
+                      _card(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: Colors.redAccent,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _updateError!,
+                                style: const TextStyle(
+                                  color: Colors.redAccent,
+                                  fontSize: 12,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
+
                     const SizedBox(height: 18),
                     SizedBox(
                       width: double.infinity,
