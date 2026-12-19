@@ -46,54 +46,61 @@ class GuideScreen extends StatelessWidget {
             const SizedBox(height: 27),
 
             const _SectionTitle('GETTING STARTED'),
+
             _GuideCard(
               number: '01',
               icon: Icons.vpn_key_rounded,
               title: 'Activate your account',
               description:
-                  'Open Settings and find Trial Code. Enter the code provided by the owner and submit it. Your account must be valid and linked to your device.',
+                  'Open Settings and select Enter Trial Code. Enter the code provided by your seller and submit it. Your code must be valid and your device must meet the activation requirements.',
             ),
+
             _GuideCard(
               number: '02',
               icon: Icons.wifi_rounded,
               title: 'Connect to PrimeNet',
               description:
-                  'Return to Home and use the connection button when your account and VPN profile are ready. Android may ask you to approve the VPN connection.',
+                  'Return to Home and use the connection button when your account and VPN configuration are ready. Android may ask you to approve the VPN connection.',
             ),
+
             _GuideCard(
               number: '03',
               icon: Icons.power_settings_new_rounded,
               title: 'Disconnect',
               description:
-                  'Return to Home and use the connection button to disconnect when you have finished using the VPN.',
+                  'When you have finished using the VPN, return to Home and use the connection button to disconnect.',
             ),
 
             const SizedBox(height: 18),
             const _SectionTitle('ACCOUNT & UPDATES'),
+
             _GuideCard(
               number: '04',
               icon: Icons.data_usage_rounded,
               title: 'Check your account',
               description:
-                  'Open Settings to find your Device ID and account options. Expiry and data usage details appear when successfully received from the panel.',
+                  'Open the Usage section to view available account information, data usage and expiry details when successfully received from the panel.',
             ),
+
             _GuideCard(
               number: '05',
               icon: Icons.system_update_rounded,
               title: 'Update PrimeNet VPN',
               description:
-                  'Open Settings and select Update VPN. Check for a newer version and follow the download instructions. Android may ask you to confirm installation.',
+                  'Open Settings and select Update VPN. Tap Check for Updates to look for a published release. If a newer version is available, download the APK and follow Android installation instructions.',
             ),
+
             _GuideCard(
               number: '06',
               icon: Icons.support_agent_rounded,
               title: 'Contact support',
               description:
-                  'Use Contact Owner in Settings or the WhatsApp contact button on Home if you need assistance.',
+                  'Use Contact Owner in Settings or the WhatsApp contact button on Home if you need assistance with your account or application.',
             ),
 
             const SizedBox(height: 12),
             _buildSecurityCard(),
+
             const SizedBox(height: 22),
             const Center(
               child: Column(
@@ -237,7 +244,7 @@ class GuideScreen extends StatelessWidget {
                 ),
                 SizedBox(height: 7),
                 Text(
-                  'Keep your activation code private. Your Device ID identifies your app installation and may be needed when requesting support.',
+                  'Keep your activation code private. Your Device ID identifies your app installation and may be needed when requesting support. Only share account details with trusted support contacts.',
                   style: TextStyle(
                     color: muted,
                     fontSize: 12,
@@ -261,7 +268,10 @@ class _SectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 13, left: 2),
+      padding: const EdgeInsets.only(
+        bottom: 13,
+        left: 2,
+      ),
       child: Row(
         children: [
           Container(
@@ -340,6 +350,7 @@ class _GuideCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       number,
