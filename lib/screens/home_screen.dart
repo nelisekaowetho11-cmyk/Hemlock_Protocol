@@ -14,7 +14,6 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color panel = Color(0xFF092B5C);
   static const Color blue = Color(0xFF087BFF);
   static const Color cyan = Color(0xFF00C8FF);
-  static const Color gold = Color(0xFFFFC928);
   static const Color muted = Color(0xFF9BB5D8);
 
   Future<void> _contactOwner() async {
@@ -74,12 +73,12 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: cyan.withOpacity(0.32),
+                  color: cyan.withValues(alpha: 0.32),
                   blurRadius: 35,
                   spreadRadius: 5,
                 ),
                 BoxShadow(
-                  color: blue.withOpacity(0.28),
+                  color: blue.withValues(alpha: 0.28),
                   blurRadius: 65,
                   spreadRadius: 12,
                 ),
@@ -92,7 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(
-                color: cyan.withOpacity(0.65),
+                color: cyan.withValues(alpha: 0.65),
                 width: 1.5,
               ),
             ),
@@ -110,12 +109,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
               border: Border.all(
-                color: blue.withOpacity(0.75),
+                color: blue.withValues(alpha: 0.75),
                 width: 1.5,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: blue.withOpacity(0.3),
+                  color: blue.withValues(alpha: 0.3),
                   blurRadius: 30,
                   spreadRadius: 3,
                 ),
@@ -131,11 +130,11 @@ class _HomeScreenState extends State<HomeScreen> {
               fontWeight: FontWeight.w900,
               shadows: [
                 Shadow(
-                  color: cyan.withOpacity(0.8),
+                  color: cyan.withValues(alpha: 0.8),
                   blurRadius: 24,
                 ),
                 Shadow(
-                  color: blue.withOpacity(0.9),
+                  color: blue.withValues(alpha: 0.9),
                   blurRadius: 35,
                 ),
               ],
@@ -202,11 +201,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         borderRadius: BorderRadius.circular(19),
         border: Border.all(
-          color: cyan.withOpacity(0.55),
+          color: cyan.withValues(alpha: 0.55),
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withOpacity(0.2),
+            color: blue.withValues(alpha: 0.2),
             blurRadius: 20,
           ),
         ],
@@ -249,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
           color: const Color(0xFF0A2C60),
           borderRadius: BorderRadius.circular(13),
           border: Border.all(
-            color: cyan.withOpacity(0.4),
+            color: cyan.withValues(alpha: 0.4),
           ),
         ),
         child: Column(
@@ -286,11 +285,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         borderRadius: BorderRadius.circular(19),
         border: Border.all(
-          color: blue.withOpacity(0.65),
+          color: blue.withValues(alpha: 0.65),
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withOpacity(0.2),
+            color: blue.withValues(alpha: 0.2),
             blurRadius: 20,
           ),
         ],
@@ -318,7 +317,7 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFF103B70),
         foregroundColor: Colors.white,
         side: BorderSide(
-          color: cyan.withOpacity(0.75),
+          color: cyan.withValues(alpha: 0.75),
           width: 1.3,
         ),
         padding: const EdgeInsets.symmetric(
@@ -384,7 +383,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Center(child: _crown(size: 48)),
                     const SizedBox(height: 8),
-
                     const Center(
                       child: Text.rich(
                         TextSpan(
@@ -410,9 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-
                     const SizedBox(height: 7),
-
                     const Center(
                       child: Text(
                         'Contact the owner',
@@ -422,21 +418,15 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-
                     const SizedBox(height: 5),
-
                     Center(child: _whatsappButton()),
-
                     SizedBox(
                       height: width < 380 ? 38 : 48,
                     ),
-
                     Center(
                       child: _connectionButton(circleSize),
                     ),
-
                     const SizedBox(height: 24),
-
                     const Center(
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -458,9 +448,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
-
                     const SizedBox(height: 9),
-
                     const Center(
                       child: Text(
                         'VPN connection status',
@@ -470,17 +458,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-
                     const SizedBox(height: 25),
-
                     _statisticsCard(),
-
                     const SizedBox(height: 19),
-
                     _shortcuts(),
-
                     const SizedBox(height: 22),
-
                     const Center(
                       child: Text(
                         'Created by Neliseka Mdunge',
@@ -541,7 +523,8 @@ class _CrownPainter extends CustomPainter {
 
     canvas.drawRRect(band, paint);
 
-    final dotPaint = Paint()..color = const Color(0xFFFFE66D);
+    final dotPaint = Paint()
+      ..color = const Color(0xFFFFE66D);
 
     for (final point in [
       Offset(size.width * 0.13, size.height * 0.25),
@@ -558,6 +541,8 @@ class _CrownPainter extends CustomPainter {
 
 class _WaveBackgroundPainter extends CustomPainter {
   const _WaveBackgroundPainter();
+
+  static const Color cyan = Color(0xFF00C8FF);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -578,7 +563,7 @@ class _WaveBackgroundPainter extends CustomPainter {
     canvas.drawRect(rect, backgroundPaint);
 
     final glowPaint = Paint()
-      ..color = const Color(0xFF087BFF).withOpacity(0.12)
+      ..color = const Color(0xFF087BFF).withValues(alpha: 0.12)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
         65,
@@ -612,7 +597,7 @@ class _WaveBackgroundPainter extends CustomPainter {
     final wavePaintThin = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
-      ..color = const Color(0xFF087BFF).withOpacity(0.32);
+      ..color = const Color(0xFF087BFF).withValues(alpha: 0.32);
 
     final first = Path()
       ..moveTo(-size.width * 0.2, size.height * 0.31)
@@ -654,7 +639,7 @@ class _WaveBackgroundPainter extends CustomPainter {
     final glowWave = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 12
-      ..color = cyan.withOpacity(0.08)
+      ..color = cyan.withValues(alpha: 0.08)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
         13,
