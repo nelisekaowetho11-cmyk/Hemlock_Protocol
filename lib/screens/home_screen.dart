@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -10,27 +14,40 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const Color navy = Color(0xFF050E20);
-  static const Color panel = Color(0xFF092B5C);
-  static const Color blue = Color(0xFF087BFF);
+  static const Color navy = Color(0xFF071224);
+  static const Color panel = Color(0xFF101F36);
+  static const Color blue = Color(0xFF168CFF);
   static const Color cyan = Color(0xFF00C8FF);
+  static const Color gold = Color(0xFFD3AB4B);
   static const Color muted = Color(0xFF9BB5D8);
 
-  Future<void> _contactOwner() async {
-    final uri = Uri.parse('https://wa.me/27728582891');
+  static const String panelUrl =
+      'https://primenet-vpn.onrender.com';
 
-    try {
-      final opened = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
+  bool _checking = false;
+  bool _activated = false;
+  bool _hasUnreadMessage = false;
+  bool _loadingMessage = false;
 
-      if (!opened && mounted) {
-        _message('Could not open WhatsApp.');
-      }
-    } catch (_) {
-      if (mounted) _message('Could not open WhatsApp.');
-    }
+  String _customMessage = '';
+  String _connectionTime = '00:00:00';
+  String _download = '--';
+  String _upload = '--';
+
+  Timer? _connectionTimer;
+  int _elapsedSeconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkActivation();
+    _checkMessages();
+  }
+
+  @override
+  void dispose() {
+    _connectionTimer?.cancel();
+    super.dispose();
   }
 
   void _message(String value) {
@@ -45,6 +62,296 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<Map<String, dynamic>> _postJson(
+    String endpoint,
+    Map<String, dynamic> body,
+  ) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 15);
+
+    try {
+      final request = await client.postUrl(
+        Uri.parse('$panelUrl$endpoint'),
+      );
+
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(body));
+
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+
+      final responseBody = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 20));
+
+      final decoded = jsonDecode(responseBody);
+
+      if (decoded is! Map<String, dynamic>) {
+        throw Exception('Invalid server response.');
+      }
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          decoded['success'] == false) {
+        throw Exception(
+          decoded['message']?.toString() ??
+              'Server request failed.',
+        );
+      }
+
+      return decoded;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String?> _getDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('primenet_device_id');
+  }
+
+  Future<void> _checkActivation() async {
+    if (_checking) return;
+
+    setState(() => _checking = true);
+
+    try {
+      final deviceId = await _getDeviceId();
+
+      if (deviceId == null || deviceId.isEmpty) {
+        if (mounted) {
+          setState(() => _activated = false);
+        }
+        return;
+      }
+
+      final result = await _postJson(
+        '/api/client/status',
+        {'device_id': deviceId},
+      );
+
+      final account = result['account'] is Map
+          ? Map<String, dynamic>.from(result['account'])
+          : result;
+
+      final status = account['status']
+          ?.toString()
+          .toLowerCase();
+
+      final active = result['activated'] == true ||
+          result['is_active'] == true ||
+          account['activated'] == true ||
+          account['is_active'] == true ||
+          status == 'active';
+
+      if (!mounted) return;
+
+      setState(() {
+        _activated = active;
+      });
+
+      await _checkMessages();
+    } catch (_) {
+      if (!mounted) return;
+      _message('Could not verify activation. Check your internet.');
+    } finally {
+      if (mounted) {
+        setState(() => _checking = false);
+      }
+    }
+  }
+
+  Future<void> _checkMessages() async {
+    try {
+      final deviceId = await _getDeviceId();
+
+      if (deviceId == null || deviceId.isEmpty) return;
+
+      final result = await _postJson(
+        '/api/client/status',
+        {'device_id': deviceId},
+      );
+
+      final account = result['account'] is Map
+          ? Map<String, dynamic>.from(result['account'])
+          : result;
+
+      final message = account['custom_message']?.toString() ?? '';
+
+      if (!mounted) return;
+
+      final prefs = await SharedPreferences.getInstance();
+      final previous = prefs.getString(
+        'primenet_last_seen_message',
+      );
+
+      setState(() {
+        _customMessage = message;
+        _hasUnreadMessage =
+            message.trim().isNotEmpty && message != previous;
+      });
+    } catch (_) {
+      // Keep the Home screen usable if messages cannot be checked.
+    }
+  }
+
+  Future<void> _openNotifications() async {
+    if (_loadingMessage) return;
+
+    setState(() => _loadingMessage = true);
+
+    try {
+      await _checkMessages();
+
+      if (!mounted) return;
+
+      if (_customMessage.trim().isEmpty) {
+        _message('No new messages.');
+        return;
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+
+      await prefs.setString(
+        'primenet_last_seen_message',
+        _customMessage,
+      );
+
+      setState(() {
+        _hasUnreadMessage = false;
+      });
+
+      if (!mounted) return;
+
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            backgroundColor: panel,
+            title: const Row(
+              children: [
+                Icon(
+                  Icons.notifications_active,
+                  color: cyan,
+                ),
+                SizedBox(width: 10),
+                Text(
+                  'PrimeNet Message',
+                  style: TextStyle(color: Colors.white),
+                ),
+              ],
+            ),
+            content: SelectableText(
+              _customMessage,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(dialogContext),
+                child: const Text(
+                  'Close',
+                  style: TextStyle(color: cyan),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    } catch (_) {
+      _message('Could not load messages. Try again.');
+    } finally {
+      if (mounted) {
+        setState(() => _loadingMessage = false);
+      }
+    }
+  }
+
+  Future<void> _contactOwner() async {
+    final uri = Uri.parse('https://wa.me/27728582891');
+
+    try {
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!opened && mounted) {
+        _message('Could not open WhatsApp.');
+      }
+    } catch (_) {
+      if (mounted) {
+        _message('Could not open WhatsApp.');
+      }
+    }
+  }
+
+  Future<void> _connectPressed() async {
+    if (_checking) return;
+
+    if (!_activated) {
+      await _checkActivation();
+
+      if (!mounted) return;
+
+      if (!_activated) {
+        _message(
+          'Your device is not activated yet. Try to contact the owner.',
+        );
+        return;
+      }
+    }
+
+    // The real VPN engine has not yet been connected.
+    _message(
+      'VPN engine is not configured yet.',
+    );
+  }
+
+  void _startConnectionTimer() {
+    _connectionTimer?.cancel();
+
+    _connectionTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) {
+        if (!mounted) return;
+
+        setState(() {
+          _elapsedSeconds++;
+          _connectionTime = _formatDuration(
+            _elapsedSeconds,
+          );
+        });
+      },
+    );
+  }
+
+  void _stopConnectionTimer() {
+    _connectionTimer?.cancel();
+    _connectionTimer = null;
+
+    if (!mounted) return;
+
+    setState(() {
+      _elapsedSeconds = 0;
+      _connectionTime = '00:00:00';
+    });
+  }
+
+  String _formatDuration(int seconds) {
+    final hours = (seconds ~/ 3600).toString().padLeft(2, '0');
+    final minutes =
+        ((seconds % 3600) ~/ 60).toString().padLeft(2, '0');
+    final secs = (seconds % 60).toString().padLeft(2, '0');
+
+    return '$hours:$minutes:$secs';
+  }
+
   Widget _crown({double size = 48}) {
     return SizedBox(
       width: size,
@@ -55,92 +362,129 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _notificationButton() {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        IconButton(
+          tooltip: 'Notifications',
+          onPressed: _openNotifications,
+          icon: const Icon(
+            Icons.notifications_outlined,
+            color: cyan,
+            size: 29,
+          ),
+        ),
+        if (_hasUnreadMessage)
+          Positioned(
+            right: 7,
+            top: 5,
+            child: Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: Colors.redAccent,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: navy,
+                  width: 1.5,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _connectionButton(double size) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: cyan,
-                width: 2.2,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: cyan.withValues(alpha: 0.32),
-                  blurRadius: 35,
-                  spreadRadius: 5,
+    return GestureDetector(
+      onTap: _connectPressed,
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: cyan,
+                  width: 2.2,
                 ),
-                BoxShadow(
-                  color: blue.withValues(alpha: 0.28),
-                  blurRadius: 65,
-                  spreadRadius: 12,
-                ),
-              ],
-            ),
-          ),
-          Container(
-            width: size * 0.92,
-            height: size * 0.92,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: cyan.withValues(alpha: 0.65),
-                width: 1.5,
-              ),
-            ),
-          ),
-          Container(
-            width: size * 0.84,
-            height: size * 0.84,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: const RadialGradient(
-                colors: [
-                  Color(0xFF164E91),
-                  Color(0xFF0A2852),
-                  Color(0xFF06152E),
+                boxShadow: [
+                  BoxShadow(
+                    color: cyan.withValues(alpha: 0.32),
+                    blurRadius: 35,
+                    spreadRadius: 5,
+                  ),
+                  BoxShadow(
+                    color: blue.withValues(alpha: 0.28),
+                    blurRadius: 65,
+                    spreadRadius: 12,
+                  ),
                 ],
               ),
-              border: Border.all(
-                color: blue.withValues(alpha: 0.75),
-                width: 1.5,
+            ),
+            Container(
+              width: size * 0.92,
+              height: size * 0.92,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: cyan.withValues(alpha: 0.65),
+                  width: 1.5,
+                ),
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: blue.withValues(alpha: 0.3),
-                  blurRadius: 30,
-                  spreadRadius: 3,
-                ),
-              ],
             ),
-          ),
-          Text(
-            'P',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: size * 0.49,
-              height: 1,
-              fontWeight: FontWeight.w900,
-              shadows: [
-                Shadow(
-                  color: cyan.withValues(alpha: 0.8),
-                  blurRadius: 24,
+            Container(
+              width: size * 0.84,
+              height: size * 0.84,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const RadialGradient(
+                  colors: [
+                    Color(0xFF164E91),
+                    Color(0xFF0A2852),
+                    Color(0xFF06152E),
+                  ],
                 ),
-                Shadow(
-                  color: blue.withValues(alpha: 0.9),
-                  blurRadius: 35,
+                border: Border.all(
+                  color: blue.withValues(alpha: 0.75),
+                  width: 1.5,
                 ),
-              ],
+                boxShadow: [
+                  BoxShadow(
+                    color: blue.withValues(alpha: 0.3),
+                    blurRadius: 30,
+                    spreadRadius: 3,
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            Text(
+              'P',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: size * 0.49,
+                height: 1,
+                fontWeight: FontWeight.w900,
+                shadows: [
+                  Shadow(
+                    color: cyan.withValues(alpha: 0.8),
+                    blurRadius: 24,
+                  ),
+                  Shadow(
+                    color: blue.withValues(alpha: 0.9),
+                    blurRadius: 35,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -154,11 +498,7 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            icon,
-            color: cyan,
-            size: 25,
-          ),
+          Icon(icon, color: cyan, size: 25),
           const SizedBox(height: 8),
           Text(
             label,
@@ -220,90 +560,17 @@ class _HomeScreenState extends State<HomeScreen> {
           _stat(
             icon: Icons.access_alarm_rounded,
             label: 'Connection time',
-            value: '00:00',
+            value: _connectionTime,
           ),
           _stat(
             icon: Icons.arrow_downward_rounded,
             label: 'Download',
-            value: '0 KB/s',
+            value: _download,
           ),
           _stat(
             icon: Icons.arrow_upward_rounded,
             label: 'Upload',
-            value: '0 KB/s',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _shortcut({
-    required IconData icon,
-    required String title,
-  }) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 13),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0A2C60),
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(
-            color: cyan.withValues(alpha: 0.4),
-          ),
-        ),
-        child: Column(
-          children: [
-            Icon(
-              icon,
-              color: cyan,
-              size: 27,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              title,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _shortcuts() {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xFF123D78),
-            Color(0xFF071A3B),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(19),
-        border: Border.all(
-          color: blue.withValues(alpha: 0.65),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: blue.withValues(alpha: 0.2),
-            blurRadius: 20,
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          _shortcut(
-            icon: Icons.home_work_rounded,
-            title: 'Servers',
-          ),
-          const SizedBox(width: 9),
-          _shortcut(
-            icon: Icons.settings_rounded,
-            title: 'Configs',
+            value: _upload,
           ),
         ],
       ),
@@ -344,7 +611,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(width: 9),
           const Text(
-            'Whatsapp',
+            'WhatsApp',
             style: TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.bold,
@@ -371,110 +638,106 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(
-                    19,
-                    13,
-                    19,
-                    24,
-                  ),
-                  children: [
-                    Center(child: _crown(size: 48)),
-                    const SizedBox(height: 8),
-                    const Center(
-                      child: Text.rich(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(
+                19,
+                13,
+                19,
+                24,
+              ),
+              children: [
+                Align(
+                  alignment: Alignment.topRight,
+                  child: _notificationButton(),
+                ),
+                Center(child: _crown(size: 48)),
+                const SizedBox(height: 8),
+                const Center(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
                         TextSpan(
-                          children: [
-                            TextSpan(
-                              text: 'PrimeNet ',
-                              style: TextStyle(
-                                color: Colors.white,
-                              ),
-                            ),
-                            TextSpan(
-                              text: 'VPN',
-                              style: TextStyle(
-                                color: cyan,
-                              ),
-                            ),
-                          ],
+                          text: 'PrimeNet ',
+                          style: TextStyle(color: Colors.white),
                         ),
-                        style: TextStyle(
-                          fontSize: 29,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
+                        TextSpan(
+                          text: 'VPN',
+                          style: TextStyle(color: cyan),
                         ),
+                      ],
+                    ),
+                    style: TextStyle(
+                      fontSize: 29,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 7),
+                const Center(
+                  child: Text(
+                    'Contact the owner',
+                    style: TextStyle(
+                      color: cyan,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Center(child: _whatsappButton()),
+                SizedBox(height: width < 380 ? 38 : 48),
+                Center(
+                  child: _connectionButton(circleSize),
+                ),
+                const SizedBox(height: 24),
+                Center(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        color: _activated
+                            ? Colors.orangeAccent
+                            : Colors.redAccent,
+                        size: 14,
                       ),
-                    ),
-                    const SizedBox(height: 7),
-                    const Center(
-                      child: Text(
-                        'Contact the owner',
-                        style: TextStyle(
-                          color: cyan,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Center(child: _whatsappButton()),
-                    SizedBox(
-                      height: width < 380 ? 38 : 48,
-                    ),
-                    Center(
-                      child: _connectionButton(circleSize),
-                    ),
-                    const SizedBox(height: 24),
-                    const Center(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.circle,
-                            color: Colors.redAccent,
-                            size: 14,
-                          ),
-                          SizedBox(width: 9),
-                          Text(
-                            'Disconnected',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 23,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 9),
-                    const Center(
-                      child: Text(
-                        'VPN connection status',
-                        style: TextStyle(
-                          color: muted,
-                          fontSize: 13,
+                      const SizedBox(width: 9),
+                      Text(
+                        _checking
+                            ? 'Checking status...'
+                            : 'Disconnected',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 23,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 9),
+                const Center(
+                  child: Text(
+                    'VPN connection status',
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 13,
                     ),
-                    const SizedBox(height: 25),
-                    _statisticsCard(),
-                    const SizedBox(height: 19),
-                    _shortcuts(),
-                    const SizedBox(height: 22),
-                    const Center(
-                      child: Text(
-                        'Created by Neliseka Mdunge',
-                        style: TextStyle(
-                          color: cyan,
-                          fontSize: 11,
-                        ),
-                      ),
+                  ),
+                ),
+                const SizedBox(height: 25),
+                _statisticsCard(),
+                const SizedBox(height: 22),
+                const Center(
+                  child: Text(
+                    'Created by Neliseka Mdunge',
+                    style: TextStyle(
+                      color: cyan,
+                      fontSize: 11,
                     ),
-                  ],
-                );
-              },
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -531,12 +794,18 @@ class _CrownPainter extends CustomPainter {
       Offset(size.width * 0.50, size.height * 0.06),
       Offset(size.width * 0.88, size.height * 0.25),
     ]) {
-      canvas.drawCircle(point, size.width * 0.055, dotPaint);
+      canvas.drawCircle(
+        point,
+        size.width * 0.055,
+        dotPaint,
+      );
     }
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) {
+    return false;
+  }
 }
 
 class _WaveBackgroundPainter extends CustomPainter {
@@ -563,7 +832,8 @@ class _WaveBackgroundPainter extends CustomPainter {
     canvas.drawRect(rect, backgroundPaint);
 
     final glowPaint = Paint()
-      ..color = const Color(0xFF087BFF).withValues(alpha: 0.12)
+      ..color = const Color(0xFF087BFF)
+          .withValues(alpha: 0.12)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
         65,
@@ -597,7 +867,8 @@ class _WaveBackgroundPainter extends CustomPainter {
     final wavePaintThin = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
-      ..color = const Color(0xFF087BFF).withValues(alpha: 0.32);
+      ..color = const Color(0xFF087BFF)
+          .withValues(alpha: 0.32);
 
     final first = Path()
       ..moveTo(-size.width * 0.2, size.height * 0.31)
@@ -650,5 +921,7 @@ class _WaveBackgroundPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) {
+    return false;
+  }
 }
