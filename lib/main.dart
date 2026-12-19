@@ -1,7 +1,7 @@
-
 import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
+import 'screens/usage_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/guide_screen.dart';
 
@@ -36,6 +36,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
       title: 'PrimeNet VPN',
       debugShowCheckedModeBanner: false,
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: primeNavy,
@@ -46,6 +47,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
+
       theme: ThemeData(
         brightness: Brightness.light,
         colorScheme: ColorScheme.fromSeed(
@@ -54,6 +56,7 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
         ),
         useMaterial3: true,
       ),
+
       home: PrimeNetThemeScope(
         darkMode: darkMode,
         onThemeChanged: changeTheme,
@@ -98,17 +101,21 @@ class PrimeNetShell extends StatefulWidget {
 class _PrimeNetShellState extends State<PrimeNetShell> {
   int selectedIndex = 0;
 
+  final List<Widget> screens = [
+    const HomeScreen(),
+    const UsageScreen(),
+    const SettingsScreen(),
+    const GuideScreen(),
+  ];
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: IndexedStack(
         index: selectedIndex,
-        children: const [
-          HomeScreen(),
-          GuideScreen(),
-          SettingsScreen(),
-        ],
+        children: screens,
       ),
+
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
         onDestinationSelected: (index) {
@@ -123,14 +130,19 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
             label: 'Home',
           ),
           NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book),
-            label: 'Guide',
+            icon: Icon(Icons.data_usage_outlined),
+            selectedIcon: Icon(Icons.data_usage),
+            label: 'Usage',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings),
             label: 'Settings',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.menu_book_outlined),
+            selectedIcon: Icon(Icons.menu_book),
+            label: 'Guide',
           ),
         ],
       ),
