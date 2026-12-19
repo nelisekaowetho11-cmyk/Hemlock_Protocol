@@ -277,7 +277,7 @@ class _UsageScreenState extends State<UsageScreen> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
             side: BorderSide(
-              color: usageBlue.withOpacity(0.8),
+              color: usageBlue.withValues(alpha: 0.8),
             ),
           ),
           title: const Text(
@@ -363,12 +363,12 @@ class _UsageScreenState extends State<UsageScreen> {
         ),
         borderRadius: BorderRadius.circular(19),
         border: Border.all(
-          color: usageBlue.withOpacity(0.7),
+          color: usageBlue.withValues(alpha: 0.7),
           width: 1.1,
         ),
         boxShadow: [
           BoxShadow(
-            color: usageBlue.withOpacity(0.2),
+            color: usageBlue.withValues(alpha: 0.2),
             blurRadius: 20,
             spreadRadius: 1,
           ),
@@ -400,7 +400,7 @@ class _UsageScreenState extends State<UsageScreen> {
               shape: BoxShape.circle,
               boxShadow: [
                 BoxShadow(
-                  color: usageCyan.withOpacity(0.13),
+                  color: usageCyan.withValues(alpha: 0.13),
                   blurRadius: 35,
                   spreadRadius: 5,
                 ),
@@ -628,9 +628,7 @@ class _UsageScreenState extends State<UsageScreen> {
                       ),
                     ],
                   ),
-
                   const SizedBox(height: 15),
-
                   Center(
                     child: _usageRing(
                       used: used,
@@ -638,9 +636,7 @@ class _UsageScreenState extends State<UsageScreen> {
                       hasAccount: hasAccount,
                     ),
                   ),
-
                   const SizedBox(height: 22),
-
                   if (!loading && errorMessage != null)
                     _glowCard(
                       child: Column(
@@ -678,9 +674,7 @@ class _UsageScreenState extends State<UsageScreen> {
                         ],
                       ),
                     ),
-
                   const SizedBox(height: 20),
-
                   Row(
                     children: [
                       _expiryItem(
@@ -700,13 +694,9 @@ class _UsageScreenState extends State<UsageScreen> {
                       ),
                     ],
                   ),
-
                   const SizedBox(height: 24),
-
                   _trialCard(hasAccount),
-
                   const SizedBox(height: 25),
-
                   const Center(
                     child: Text(
                       'Created by Neliseka Mdunge',
@@ -748,7 +738,7 @@ class _UsageBackgroundPainter extends CustomPainter {
     canvas.drawRect(rect, background);
 
     final glow = Paint()
-      ..color = usageBlue.withOpacity(0.12)
+      ..color = usageBlue.withValues(alpha: 0.12)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
         65,
@@ -815,7 +805,7 @@ class _UsageBackgroundPainter extends CustomPainter {
     final waveGlow = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 11
-      ..color = usageCyan.withOpacity(0.07)
+      ..color = usageCyan.withValues(alpha: 0.07)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
         12,
@@ -829,7 +819,7 @@ class _UsageBackgroundPainter extends CustomPainter {
     final thin = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
-      ..color = usageBlue.withOpacity(0.3);
+      ..color = usageBlue.withValues(alpha: 0.3);
 
     canvas.drawPath(waveThree, thin);
   }
