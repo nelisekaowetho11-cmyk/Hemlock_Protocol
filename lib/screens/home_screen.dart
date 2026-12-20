@@ -32,7 +32,6 @@ class _HomeScreenState extends State<HomeScreen> {
       'https://wa.me/27728582891';
 
   bool _loading = false;
-  bool _activated = false;
   bool _hasUnreadMessage = false;
   bool _checkingMessages = false;
 
@@ -235,21 +234,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final decoded = jsonDecode(responseBody);
 
-      if (decoded is! Map<String, dynamic>) {
+      if (decoded is! Map) {
         throw Exception('Invalid PrimeNet response.');
       }
 
+      final result = Map<String, dynamic>.from(decoded);
+
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
-          decoded['success'] == false) {
+          result['success'] == false) {
         throw Exception(
-          decoded['message'] ??
-              decoded['error'] ??
+          result['message'] ??
+              result['error'] ??
               'Request failed.',
         );
       }
 
-      return decoded;
+      return result;
     } finally {
       client.close(force: true);
     }
@@ -260,8 +261,8 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     final account = response['account'];
 
-    if (account is Map<String, dynamic>) {
-      return account;
+    if (account is Map) {
+      return Map<String, dynamic>.from(account);
     }
 
     return response;
@@ -301,7 +302,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _refreshStatus();
     } catch (_) {
       if (!mounted) return;
-      setState(() => _activated = false);
+      _showMessage('Unable to load your device information.');
     }
   }
 
@@ -321,7 +322,6 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       final account = _accountFrom(response);
-      final active = _isAccountActivated(response);
 
       final message = (
         account['custom_message'] ??
@@ -357,9 +357,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
 
       setState(() {
-        _activated = active;
         _customMessage = message;
-
         _hasUnreadMessage =
             message.isNotEmpty && !isRead;
       });
@@ -713,8 +711,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (!mounted) return;
 
-      setState(() => _activated = active);
-
       if (!active) {
         setState(() {
           _connectionStatus = 'Disconnected';
@@ -729,7 +725,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final config = response['config'];
 
-      if (config is! Map<String, dynamic>) {
+      if (config is! Map) {
         setState(() {
           _connectionStatus = 'Disconnected';
         });
@@ -745,7 +741,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _connectionStatus = 'Preparing VPN...';
       });
 
-      final outbound = _buildOutbound(config);
+      final outbound = _buildOutbound(
+        Map<String, dynamic>.from(config),
+      );
+
       final outboundJson = jsonEncode(outbound);
 
       final validationError =
@@ -947,25 +946,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 children: [
                   _buildHeader(),
-
                   SizedBox(height: topGap),
-
                   _buildConnectionCircle(circleSize),
-
                   const SizedBox(height: 36),
-
                   _buildConnectionHint(),
-
                   const SizedBox(height: 19),
-
                   _buildServerAndPing(),
-
                   const SizedBox(height: 10),
-
                   _buildLiveSpeed(),
-
                   const SizedBox(height: 22),
-
                   _buildFooter(),
                 ],
               );
@@ -1008,7 +997,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-
           Positioned(
             right: 0,
             child: SizedBox(
@@ -1035,7 +1023,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-
                   if (_hasUnreadMessage)
                     const Positioned(
                       right: 2,
@@ -1107,9 +1094,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     fontStyle: FontStyle.italic,
                   ),
                 ),
-
                 const SizedBox(height: 1),
-
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
@@ -1122,9 +1107,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
-
                 const SizedBox(height: 7),
-
                 Text(
                   _connectionTime,
                   style: const TextStyle(
@@ -1134,7 +1117,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     letterSpacing: 1.1,
                   ),
                 ),
-
                 if (_loading) ...[
                   const SizedBox(height: 8),
                   const SizedBox(
@@ -1201,9 +1183,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-
         const SizedBox(width: 10),
-
         Expanded(
           child: _infoCard(
             title: 'PING',
@@ -1256,9 +1236,7 @@ class _HomeScreenState extends State<HomeScreen> {
               fontSize: 13,
             ),
           ),
-
           const SizedBox(height: 6),
-
           child,
         ],
       ),
@@ -1307,12 +1285,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-
           Divider(
             height: 1,
             color: blue.withValues(alpha: 0.25),
           ),
-
           IntrinsicHeight(
             child: Row(
               children: [
@@ -1324,12 +1300,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: cyan,
                   ),
                 ),
-
                 VerticalDivider(
                   width: 1,
                   color: blue.withValues(alpha: 0.25),
                 ),
-
                 Expanded(
                   child: _speedItem(
                     icon: Icons.arrow_upward_rounded,
@@ -1378,9 +1352,7 @@ class _HomeScreenState extends State<HomeScreen> {
               size: 27,
             ),
           ),
-
           const SizedBox(width: 7),
-
           Expanded(
             child: Column(
               crossAxisAlignment:
@@ -1397,9 +1369,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-
                 const SizedBox(height: 5),
-
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
