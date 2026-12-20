@@ -40,9 +40,11 @@ class GuideScreen extends StatelessWidget {
       ),
       body: SafeArea(
         child: ListView(
+          physics: const BouncingScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 30),
           children: [
             _buildWelcomeCard(),
+
             const SizedBox(height: 27),
 
             const _SectionTitle('GETTING STARTED'),
@@ -72,6 +74,7 @@ class GuideScreen extends StatelessWidget {
             ),
 
             const SizedBox(height: 18),
+
             const _SectionTitle('ACCOUNT & UPDATES'),
 
             _GuideCard(
@@ -99,18 +102,20 @@ class GuideScreen extends StatelessWidget {
             ),
 
             const SizedBox(height: 12),
+
             _buildSecurityCard(),
 
-            const SizedBox(height: 22),
+            const SizedBox(height: 25),
+
             const Center(
               child: Column(
                 children: [
                   Icon(
                     Icons.workspace_premium_rounded,
                     color: gold,
-                    size: 25,
+                    size: 27,
                   ),
-                  SizedBox(height: 7),
+                  SizedBox(height: 8),
                   Text(
                     'PRIMENET VPN',
                     style: TextStyle(
@@ -120,7 +125,7 @@ class GuideScreen extends StatelessWidget {
                       letterSpacing: 2,
                     ),
                   ),
-                  SizedBox(height: 4),
+                  SizedBox(height: 5),
                   Text(
                     'Your connection. Your control.',
                     style: TextStyle(
@@ -152,12 +157,13 @@ class GuideScreen extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: blue.withOpacity(0.4),
+          color: blue.withOpacity(0.45),
+          width: 1,
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withOpacity(0.08),
-            blurRadius: 22,
+            color: blue.withOpacity(0.10),
+            blurRadius: 24,
             spreadRadius: 1,
           ),
         ],
@@ -180,7 +186,7 @@ class GuideScreen extends StatelessWidget {
               ),
             ],
           ),
-          SizedBox(height: 17),
+          SizedBox(height: 18),
           Text(
             'Welcome to',
             style: TextStyle(
@@ -188,16 +194,16 @@ class GuideScreen extends StatelessWidget {
               fontSize: 14,
             ),
           ),
-          SizedBox(height: 3),
+          SizedBox(height: 4),
           Text(
             'PrimeNet VPN',
             style: TextStyle(
               color: Colors.white,
-              fontSize: 24,
+              fontSize: 25,
               fontWeight: FontWeight.bold,
             ),
           ),
-          SizedBox(height: 9),
+          SizedBox(height: 10),
           Text(
             'Everything you need to know about using your VPN app, managing your account and getting support.',
             style: TextStyle(
@@ -219,7 +225,14 @@ class GuideScreen extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: gold.withOpacity(0.45),
+          width: 1,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: gold.withOpacity(0.04),
+            blurRadius: 15,
+          ),
+        ],
       ),
       child: const Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,7 +240,7 @@ class GuideScreen extends StatelessWidget {
           Icon(
             Icons.shield_rounded,
             color: gold,
-            size: 25,
+            size: 26,
           ),
           SizedBox(width: 13),
           Expanded(
@@ -318,25 +331,38 @@ class _GuideCard extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: GuideScreen.panel,
-        borderRadius: BorderRadius.circular(17),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: GuideScreen.blue.withOpacity(0.18),
+          color: GuideScreen.blue.withOpacity(0.22),
+          width: 1,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.10),
+            blurRadius: 12,
+            offset: const Offset(0, 5),
+          ),
+        ],
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 45,
-            height: 45,
+            width: 46,
+            height: 46,
             decoration: BoxDecoration(
               gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
                 colors: [
-                  GuideScreen.blue.withOpacity(0.22),
+                  GuideScreen.blue.withOpacity(0.25),
                   GuideScreen.cyan.withOpacity(0.08),
                 ],
               ),
-              borderRadius: BorderRadius.circular(13),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: GuideScreen.blue.withOpacity(0.18),
+              ),
             ),
             child: Icon(
               icon,
