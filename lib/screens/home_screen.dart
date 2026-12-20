@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:sing_box/sing_box.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -23,11 +24,8 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color orange = Color(0xFFFF8A00);
   static const Color muted = Color(0xFF9CB9E5);
 
-  static const String panelUrl =
-      'https://primenet-vpn.onrender.com';
-
-  static const String whatsappUrl =
-      'https://wa.me/27728582891';
+  static const String panelUrl = 'https://primenet-vpn.onrender.com';
+  static const String whatsappUrl = 'https://wa.me/27728582891';
 
   bool _loading = false;
   bool _activated = false;
@@ -42,12 +40,21 @@ class _HomeScreenState extends State<HomeScreen> {
   String _upload = '--';
 
   Timer? _messageTimer;
+  StreamSubscription<SingBoxConnectionStatus>? _statusSubscription;
+  StreamSubscription<SingBoxConnectionStats>? _statsSubscription;
+  StreamSubscription<SingBoxConnectionState>? _stateSubscription;
 
-  Color get _glowColor => _loading ? orange : blue;
+  Color get _glowColor {
+    if (_loading) return orange;
+    if (_connectionStatus == 'Connected') return cyan;
+    return blue;
+  }
 
   @override
   void initState() {
     super.initState();
+
+    _listenToVpnEngine();
     _loadDeviceAndStatus();
 
     _messageTimer = Timer.periodic(
@@ -60,10 +67,87 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _listenToVpnEngine() {
+    if (!SingBox.instance.isInitialized) {
+      return;
+    }
+
+    _statusSubscription =
+        SingBox.instance.watchConnectionStatus().listen((status) {
+      if (!mounted) return;
+
+      setState(() {
+        switch (status) {
+          case SingBoxConnectionStatus.disconnected:
+            _connectionStatus = 'Disconnected';
+            _connectionTime = '00:00:00';
+            _download = '--';
+            _upload = '--';
+            break;
+          case SingBoxConnectionStatus.connecting:
+            _connectionStatus = 'Connecting...';
+            break;
+          case SingBoxConnectionStatus.connected:
+            _connectionStatus = 'Connected';
+            break;
+          case SingBoxConnectionStatus.disconnecting:
+            _connectionStatus = 'Disconnecting...';
+            break;
+        }
+      });
+    });
+
+    _statsSubscription =
+        SingBox.instance.watchConnectionStats().listen((stats) {
+      if (!mounted) return;
+
+      setState(() {
+        _download = _formatRate(stats.downloadSpeed);
+        _upload = _formatRate(stats.uploadSpeed);
+        _connectionTime = _formatDuration(stats.duration);
+      });
+    });
+
+    _stateSubscription =
+        SingBox.instance.watchConnectionState().listen((state) {
+      if (!mounted) return;
+
+      final error = state.error;
+      if (error != null && error.toString().isNotEmpty) {
+        _showMessage(error.toString());
+      }
+    });
+  }
+
   @override
   void dispose() {
     _messageTimer?.cancel();
+    _statusSubscription?.cancel();
+    _statsSubscription?.cancel();
+    _stateSubscription?.cancel();
     super.dispose();
+  }
+
+  String _formatRate(num bytesPerSecond) {
+    if (bytesPerSecond < 1024) {
+      return '${bytesPerSecond.toStringAsFixed(0)} B/s';
+    }
+
+    if (bytesPerSecond < 1024 * 1024) {
+      return '${(bytesPerSecond / 1024).toStringAsFixed(1)} KB/s';
+    }
+
+    return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+  }
+
+  String _formatDuration(Duration duration) {
+    final hours = duration.inHours.toString().padLeft(2, '0');
+    final minutes =
+        (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final seconds =
+        (duration.inSeconds % 60).toString().padLeft(2, '0');
+
+    return '$hours:$minutes:$seconds';
   }
 
   Future<String> _getDeviceId() async {
@@ -141,15 +225,15 @@ class _HomeScreenState extends State<HomeScreen> {
     Map<String, dynamic> response,
   ) {
     final account = response['account'];
+
     if (account is Map<String, dynamic>) {
       return account;
     }
+
     return response;
   }
 
-  bool _isAccountActivated(
-    Map<String, dynamic> response,
-  ) {
+  bool _isAccountActivated(Map<String, dynamic> response) {
     final account = _accountFrom(response);
 
     if (response['activated'] == true ||
@@ -170,6 +254,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadDeviceAndStatus() async {
     try {
       final id = await _getDeviceId();
+
       if (!mounted) return;
 
       setState(() => _deviceId = id);
@@ -210,6 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
           'primenet_last_custom_message',
           message,
         );
+
         await prefs.setBool(
           'primenet_message_read',
           message.isEmpty,
@@ -230,7 +316,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!silent && mounted) {
         _showMessage('Turn ON Mobile Data.');
       }
-    } catch (error) {
+    } catch (_) {
       if (!silent && mounted) {
         _showMessage(
           'Unable to connect to PrimeNet. Please try again.',
@@ -241,8 +327,261 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  List<String> _readAlpn(dynamic value) {
+    if (value is List) {
+      return value.map((item) => item.toString()).toList();
+    }
+
+    if (value is String && value.trim().isNotEmpty) {
+      return value
+          .split(',')
+          .map((item) => item.trim())
+          .where((item) => item.isNotEmpty)
+          .toList();
+    }
+
+    return [];
+  }
+
+  Map<String, dynamic> _buildOutbound(
+    Map<String, dynamic> config,
+  ) {
+    final protocol =
+        (config['protocol'] ?? '').toString().toLowerCase();
+
+    final server = (config['server'] ?? '').toString().trim();
+    final port = int.tryParse('${config['port'] ?? ''}');
+    final secret = (config['secret'] ?? '').toString().trim();
+
+    if (server.isEmpty ||
+        port == null ||
+        port < 1 ||
+        port > 65535 ||
+        secret.isEmpty) {
+      throw Exception('The VPN server configuration is incomplete.');
+    }
+
+    // Do not silently bypass a configured proxy or custom payload.
+    final proxyEnabled = config['proxy'] == true;
+    final proxyAddress =
+        (config['proxy_address'] ?? '').toString().trim();
+    final payload =
+        (config['payload'] ?? '').toString().trim();
+
+    if (proxyEnabled || proxyAddress.isNotEmpty || payload.isNotEmpty) {
+      throw Exception(
+        'This profile requires a proxy or custom payload. '
+        'That connection format must be mapped before it can be used. '
+        'PrimeNet has not ignored these settings.',
+      );
+    }
+
+    final outbound = <String, dynamic>{
+      'type': protocol == 'ss' ? 'shadowsocks' : protocol,
+      'tag': 'primenet-server',
+      'server': server,
+      'server_port': port,
+    };
+
+    switch (protocol) {
+      case 'vless':
+        outbound['uuid'] = secret;
+        break;
+
+      case 'vmess':
+        outbound['uuid'] = secret;
+        outbound['security'] =
+            (config['cipher'] ?? 'auto').toString();
+        outbound['alter_id'] =
+            int.tryParse('${config['alter_id'] ?? 0}') ?? 0;
+        break;
+
+      case 'trojan':
+        outbound['password'] = secret;
+        break;
+
+      case 'shadowsocks':
+      case 'ss':
+        final method =
+            (config['method'] ?? '').toString().trim();
+
+        if (method.isEmpty) {
+          throw Exception(
+            'The Shadowsocks encryption method is missing.',
+          );
+        }
+
+        outbound['method'] = method;
+        outbound['password'] = secret;
+        break;
+
+      default:
+        throw Exception('Unsupported VPN protocol: $protocol');
+    }
+
+    final security =
+        (config['security'] ?? 'none').toString().toLowerCase();
+
+    if (security == 'tls' || security == 'reality') {
+      final sni = (config['sni'] ?? '').toString().trim();
+
+      final tls = <String, dynamic>{
+        'enabled': true,
+      };
+
+      if (sni.isNotEmpty) {
+        tls['server_name'] = sni;
+      }
+
+      final alpn = _readAlpn(config['alpn']);
+      if (alpn.isNotEmpty) {
+        tls['alpn'] = alpn;
+      }
+
+      final fingerprint =
+          (config['fingerprint'] ?? '').toString().trim();
+
+      if (fingerprint.isNotEmpty) {
+        tls['utls'] = {
+          'enabled': true,
+          'fingerprint': fingerprint,
+        };
+      }
+
+      if (security == 'reality') {
+        final publicKey =
+            (config['public_key'] ?? '').toString().trim();
+
+        final shortId =
+            (config['short_id'] ?? '').toString().trim();
+
+        if (publicKey.isEmpty) {
+          throw Exception(
+            'The Reality public key is missing.',
+          );
+        }
+
+        tls['utls'] ??= {
+          'enabled': true,
+          'fingerprint': fingerprint.isEmpty
+              ? 'chrome'
+              : fingerprint,
+        };
+
+        tls['reality'] = {
+          'enabled': true,
+          'public_key': publicKey,
+          if (shortId.isNotEmpty) 'short_id': shortId,
+        };
+      }
+
+      outbound['tls'] = tls;
+    } else if (security != 'none' && security.isNotEmpty) {
+      throw Exception('Unsupported security setting: $security');
+    }
+
+    final transport =
+        (config['transport'] ?? 'tcp').toString().toLowerCase();
+
+    if (transport == 'ws') {
+      final path = (config['path'] ?? '').toString();
+      final host = (config['host'] ?? '').toString().trim();
+
+      outbound['transport'] = {
+        'type': 'ws',
+        if (path.isNotEmpty) 'path': path,
+        if (host.isNotEmpty)
+          'headers': {'Host': host},
+      };
+    } else if (transport == 'grpc') {
+      final serviceName =
+          (config['service_name'] ?? '').toString();
+
+      outbound['transport'] = {
+        'type': 'grpc',
+        if (serviceName.isNotEmpty)
+          'service_name': serviceName,
+      };
+    } else if (transport == 'httpupgrade') {
+      final path = (config['path'] ?? '').toString();
+      final host = (config['host'] ?? '').toString().trim();
+
+      outbound['transport'] = {
+        'type': 'httpupgrade',
+        if (path.isNotEmpty) 'path': path,
+        if (host.isNotEmpty) 'host': host,
+      };
+    } else if (transport == 'tcp' || transport.isEmpty) {
+      // TCP is the default transport. No extra block is needed.
+    } else if (transport == 'xhttp') {
+      throw Exception(
+        'XHTTP requires the sing-box-lx core. '
+        'The current app build must be switched to that core first.',
+      );
+    } else {
+      throw Exception('Unsupported transport: $transport');
+    }
+
+    final flow = (config['flow'] ?? '').toString().trim();
+
+    if (protocol == 'vless' && flow.isNotEmpty) {
+      outbound['flow'] = flow;
+    }
+
+    if (config['mux'] == true) {
+      outbound['multiplex'] = {
+        'enabled': true,
+      };
+    }
+
+    return outbound;
+  }
+
   Future<void> _onConnectPressed() async {
     if (_loading) return;
+
+    if (!SingBox.instance.isInitialized) {
+      _showMessage(
+        'The VPN engine did not initialize. Please rebuild the app.',
+      );
+      return;
+    }
+
+    if (SingBox.instance.status.isActive) {
+      setState(() {
+        _loading = true;
+        _connectionStatus = 'Disconnecting...';
+      });
+
+      try {
+        await SingBox.instance.disconnect();
+        await SingBox.instance.waitForStatus(
+          SingBoxConnectionStatus.disconnected,
+          timeout: const Duration(seconds: 15),
+        );
+
+        if (mounted) {
+          setState(() {
+            _connectionStatus = 'Disconnected';
+            _connectionTime = '00:00:00';
+            _download = '--';
+            _upload = '--';
+          });
+        }
+      } catch (error) {
+        if (mounted) {
+          _showMessage(
+            error.toString().replaceFirst('Exception: ', ''),
+          );
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _loading = false);
+        }
+      }
+
+      return;
+    }
 
     setState(() {
       _loading = true;
@@ -279,43 +618,42 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
-      final protocol =
-          (config['protocol'] ?? '').toString().toLowerCase();
+      setState(() => _connectionStatus = 'Preparing VPN...');
 
-      const supportedProtocols = {
-        'vless',
-        'vmess',
-        'trojan',
-        'shadowsocks',
-      };
+      final outbound = _buildOutbound(config);
 
-      if (!supportedProtocols.contains(protocol)) {
-        setState(() => _connectionStatus = 'Disconnected');
-        _showMessage('Unsupported VPN protocol: $protocol');
-        return;
+      final outboundJson = jsonEncode(outbound);
+
+      // Validate the configuration before asking Android to start the VPN.
+      final validationError =
+          await SingBox.instance.validateConfig(outboundJson);
+
+      if (validationError != null) {
+        throw Exception(validationError);
       }
 
-      final server = (config['server'] ?? '').toString().trim();
-      final port = int.tryParse('${config['port'] ?? ''}');
-      final secret =
-          (config['secret'] ?? '').toString().trim();
+      setState(() => _connectionStatus = 'Connecting...');
 
-      if (server.isEmpty ||
-          port == null ||
-          port < 1 ||
-          port > 65535 ||
-          secret.isEmpty) {
-        setState(() => _connectionStatus = 'Disconnected');
-        _showMessage('The VPN configuration is incomplete.');
-        return;
-      }
-
-      setState(() => _connectionStatus = 'Disconnected');
-
-      _showMessage(
-        'Account verified. VPN engine integration is still required '
-        'before a tunnel can start.',
+      await SingBox.instance.connect(
+        outboundJson,
+        timeout: const Duration(seconds: 45),
       );
+
+      await SingBox.instance.waitForStatus(
+        SingBoxConnectionStatus.connected,
+        timeout: const Duration(seconds: 15),
+      );
+
+      if (!SingBox.instance.isConnected) {
+        throw Exception(
+          'The VPN engine did not confirm the connection.',
+        );
+      }
+
+      if (mounted) {
+        setState(() => _connectionStatus = 'Connected');
+        _showMessage('PrimeNet VPN connected.');
+      }
     } on SocketException {
       if (mounted) {
         setState(() => _connectionStatus = 'Disconnected');
@@ -323,8 +661,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _connectionStatus = 'Disconnected');
-        _showMessage(error.toString().replaceFirst('Exception: ', ''));
+        setState(() {
+          _connectionStatus = 'Disconnected';
+        });
+
+        _showMessage(
+          error.toString().replaceFirst('Exception: ', ''),
+        );
       }
     } finally {
       if (mounted) {
@@ -341,6 +684,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setBool('primenet_message_read', true);
 
     if (!mounted) return;
@@ -580,6 +924,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildConnectionPanel() {
     final glow = _glowColor;
+    final connected = _connectionStatus == 'Connected';
 
     return Column(
       children: [
@@ -628,13 +973,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         strokeWidth: 5,
                       ),
                     )
-                  : const Text(
-                      'P',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 100,
-                        fontWeight: FontWeight.w900,
-                      ),
+                  : Icon(
+                      connected
+                          ? Icons.power_settings_new_rounded
+                          : Icons.shield_rounded,
+                      color: Colors.white,
+                      size: 95,
                     ),
             ),
           ),
@@ -643,13 +987,15 @@ class _HomeScreenState extends State<HomeScreen> {
         AnimatedDefaultTextStyle(
           duration: const Duration(milliseconds: 300),
           style: TextStyle(
-            color: _loading ? orange : Colors.white,
+            color: _loading
+                ? orange
+                : connected
+                    ? cyan
+                    : Colors.white,
             fontSize: 27,
             fontWeight: FontWeight.w900,
           ),
-          child: Text(
-            _loading ? 'Checking...' : _connectionStatus,
-          ),
+          child: Text(_connectionStatus),
         ),
         const SizedBox(height: 9),
         Text(
@@ -658,7 +1004,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          _loading ? 'Please wait' : 'Tap the circle to connect',
+          _loading
+              ? 'Please wait'
+              : connected
+                  ? 'Tap the circle to disconnect'
+                  : 'Tap the circle to connect',
           style: TextStyle(
             color: _loading ? orange : cyan,
             fontSize: 12,
