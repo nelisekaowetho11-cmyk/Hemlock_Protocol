@@ -1,3 +1,4 @@
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -51,7 +52,6 @@ class _UsageScreenState extends State<UsageScreen> {
         HttpHeaders.acceptHeader,
         'application/json',
       );
-
       request.write(jsonEncode(body));
 
       final response = await request.close()
@@ -67,15 +67,11 @@ class _UsageScreenState extends State<UsageScreen> {
       try {
         decoded = jsonDecode(responseText);
       } catch (_) {
-        throw Exception(
-          'Invalid response from PrimeNet server.',
-        );
+        throw Exception('Invalid response from PrimeNet server.');
       }
 
       if (decoded is! Map) {
-        throw Exception(
-          'Invalid response from PrimeNet server.',
-        );
+        throw Exception('Invalid response from PrimeNet server.');
       }
 
       final result = Map<String, dynamic>.from(decoded);
@@ -122,7 +118,6 @@ class _UsageScreenState extends State<UsageScreen> {
       );
 
       final rawAccount = result['account'];
-
       final accountData = rawAccount is Map
           ? Map<String, dynamic>.from(rawAccount)
           : result;
@@ -150,8 +145,7 @@ class _UsageScreenState extends State<UsageScreen> {
   Future<void> activateTrial(String code) async {
     final cleanCode = code.trim().toUpperCase();
 
-    if (cleanCode.isEmpty ||
-        !cleanCode.startsWith('PRIME-')) {
+    if (cleanCode.isEmpty || !cleanCode.startsWith('PRIME-')) {
       _message('Enter a valid PRIME- trial code.');
       return;
     }
@@ -160,15 +154,12 @@ class _UsageScreenState extends State<UsageScreen> {
       await refreshUsage();
 
       if (deviceId == null || deviceId!.isEmpty) {
-        _message(
-          'Device ID is not ready. Please try again.',
-        );
+        _message('Device ID is not ready. Please try again.');
         return;
       }
     }
 
     if (!mounted) return;
-
     setState(() => activating = true);
 
     try {
@@ -182,20 +173,12 @@ class _UsageScreenState extends State<UsageScreen> {
 
       final prefs = await SharedPreferences.getInstance();
 
-      await prefs.setString(
-        'primenet_trial_code',
-        cleanCode,
-      );
-
+      await prefs.setString('primenet_trial_code', cleanCode);
       await prefs.setString(
         'primenet_trial_activation',
         jsonEncode(result),
       );
-
-      await prefs.setBool(
-        'primenet_trial_activated',
-        true,
-      );
+      await prefs.setBool('primenet_trial_activated', true);
 
       if (!mounted) return;
 
@@ -219,10 +202,7 @@ class _UsageScreenState extends State<UsageScreen> {
     }
   }
 
-  void _message(
-    String value, {
-    bool isError = false,
-  }) {
+  void _message(String value, {bool isError = false}) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -257,16 +237,12 @@ class _UsageScreenState extends State<UsageScreen> {
     return '${amount.toStringAsFixed(amount >= 100 ? 0 : 1)} ${units[index]}';
   }
 
-  String formatExpiry(
-    dynamic value, {
-    bool time = false,
-  }) {
+  String formatExpiry(dynamic value, {bool time = false}) {
     if (value == null || value.toString().isEmpty) {
       return 'Not set';
     }
 
     final date = DateTime.tryParse(value.toString());
-
     if (date == null) return 'Not set';
 
     final local = date.toLocal();
@@ -278,21 +254,11 @@ class _UsageScreenState extends State<UsageScreen> {
     }
 
     const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
 
-    return '${local.day} ${months[local.month - 1]}';
+    return '${local.day} ${months[local.month - 1]} ${local.year}';
   }
 
   void showTrialDialog() {
@@ -322,16 +288,12 @@ class _UsageScreenState extends State<UsageScreen> {
             style: const TextStyle(color: Colors.white),
             decoration: InputDecoration(
               hintText: 'PRIME-XXXXXXXX',
-              hintStyle: const TextStyle(
-                color: Colors.white54,
-              ),
+              hintStyle: const TextStyle(color: Colors.white54),
               filled: true,
               fillColor: usageNavy,
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(
-                  color: usageBlue,
-                ),
+                borderSide: const BorderSide(color: usageBlue),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -362,9 +324,7 @@ class _UsageScreenState extends State<UsageScreen> {
               },
               child: const Text(
                 'ACTIVATE',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                ),
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
           ],
@@ -560,7 +520,7 @@ class _UsageScreenState extends State<UsageScreen> {
           Text(
             hasAccount
                 ? 'Your device is activated. Your account usage and expiry information are shown above.'
-                : 'Your device is not activated yet? No problem. Enter the Trial Code provided by your seller.',
+                : 'Your device is not activated yet. Enter the Trial Code provided by your seller.',
             style: const TextStyle(
               color: Colors.white,
               fontSize: 12,
@@ -594,9 +554,7 @@ class _UsageScreenState extends State<UsageScreen> {
                     )
                   : const Text(
                       'Enter trial code',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                      ),
+                      style: TextStyle(fontWeight: FontWeight.bold),
                     ),
             ),
           ),
@@ -627,12 +585,7 @@ class _UsageScreenState extends State<UsageScreen> {
               onRefresh: refreshUsage,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(
-                  19,
-                  17,
-                  19,
-                  25,
-                ),
+                padding: const EdgeInsets.fromLTRB(19, 17, 19, 25),
                 children: [
                   Row(
                     children: [
