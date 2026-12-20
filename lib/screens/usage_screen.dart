@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:io';
 
@@ -68,11 +67,15 @@ class _UsageScreenState extends State<UsageScreen> {
       try {
         decoded = jsonDecode(responseText);
       } catch (_) {
-        throw Exception('Invalid response from PrimeNet server.');
+        throw Exception(
+          'Invalid response from PrimeNet server.',
+        );
       }
 
       if (decoded is! Map) {
-        throw Exception('Invalid response from PrimeNet server.');
+        throw Exception(
+          'Invalid response from PrimeNet server.',
+        );
       }
 
       final result = Map<String, dynamic>.from(decoded);
@@ -118,10 +121,16 @@ class _UsageScreenState extends State<UsageScreen> {
         {'device_id': id},
       );
 
+      final rawAccount = result['account'];
+
+      final accountData = rawAccount is Map
+          ? Map<String, dynamic>.from(rawAccount)
+          : result;
+
       if (!mounted) return;
 
       setState(() {
-        account = result;
+        account = accountData;
         errorMessage = null;
         loading = false;
       });
@@ -151,10 +160,14 @@ class _UsageScreenState extends State<UsageScreen> {
       await refreshUsage();
 
       if (deviceId == null || deviceId!.isEmpty) {
-        _message('Device ID is not ready. Please try again.');
+        _message(
+          'Device ID is not ready. Please try again.',
+        );
         return;
       }
     }
+
+    if (!mounted) return;
 
     setState(() => activating = true);
 
@@ -206,7 +219,10 @@ class _UsageScreenState extends State<UsageScreen> {
     }
   }
 
-  void _message(String value, {bool isError = false}) {
+  void _message(
+    String value, {
+    bool isError = false,
+  }) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -241,7 +257,10 @@ class _UsageScreenState extends State<UsageScreen> {
     return '${amount.toStringAsFixed(amount >= 100 ? 0 : 1)} ${units[index]}';
   }
 
-  String formatExpiry(dynamic value, {bool time = false}) {
+  String formatExpiry(
+    dynamic value, {
+    bool time = false,
+  }) {
     if (value == null || value.toString().isEmpty) {
       return 'Not set';
     }
@@ -259,8 +278,18 @@ class _UsageScreenState extends State<UsageScreen> {
     }
 
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
 
     return '${local.day} ${months[local.month - 1]}';
