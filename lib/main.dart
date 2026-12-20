@@ -1,18 +1,42 @@
+
 import 'package:flutter/material.dart';
+import 'package:sing_box/sing_box.dart';
 
 import 'screens/home_screen.dart';
 import 'screens/usage_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/guide_screen.dart';
 
-void main() {
+bool primeNetVpnEngineReady = false;
+String? primeNetVpnEngineError;
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  try {
+    await SingBox.instance.initialize(
+      const SingBoxOptions(
+        android: SingBoxAndroidOptions(
+          notificationTitle: 'PrimeNet VPN',
+          stopActionTitle: 'Disconnect',
+        ),
+      ),
+    );
+
+    primeNetVpnEngineReady = true;
+  } catch (error) {
+    primeNetVpnEngineError = error.toString();
+    debugPrint('PrimeNet VPN engine initialization failed: $error');
+  }
+
   runApp(const PrimeNetApp());
 }
 
 const Color primeBlue = Color(0xFF168CFF);
 const Color primeCyan = Color(0xFF00C8FF);
 const Color primeNavy = Color(0xFF071224);
+const Color primePanel = Color(0xFF101F36);
+const Color primeGold = Color(0xFFD3AB4B);
 
 class PrimeNetApp extends StatefulWidget {
   const PrimeNetApp({super.key});
@@ -32,41 +56,51 @@ class _PrimeNetAppState extends State<PrimeNetApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'PrimeNet VPN',
-      debugShowCheckedModeBanner: false,
-      themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
-
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: primeNavy,
-        colorScheme: const ColorScheme.dark(
-          primary: primeBlue,
-          secondary: primeCyan,
-          surface: Color(0xFF101F36),
-        ),
-        useMaterial3: true,
+    final darkTheme = ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: primeNavy,
+      colorScheme: const ColorScheme.dark(
+        primary: primeBlue,
+        secondary: primeCyan,
+        surface: primePanel,
       ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: primeNavy,
+        foregroundColor: Colors.white,
+        centerTitle: true,
+      ),
+      cardColor: primePanel,
+    );
 
-      theme: ThemeData(
+    final lightTheme = ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: primeBlue,
         brightness: Brightness.light,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: primeBlue,
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
       ),
+    );
 
-      home: PrimeNetThemeScope(
-        darkMode: darkMode,
-        onThemeChanged: changeTheme,
-        child: const PrimeNetShell(),
+    return PrimeNetThemeScope(
+      darkMode: darkMode,
+      onThemeChanged: changeTheme,
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'PrimeNet VPN',
+        theme: lightTheme,
+        darkTheme: darkTheme,
+        themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+        home: const PrimeNetShell(),
       ),
     );
   }
 }
 
 class PrimeNetThemeScope extends InheritedWidget {
+  final bool darkMode;
+  final ValueChanged<bool> onThemeChanged;
+
   const PrimeNetThemeScope({
     super.key,
     required this.darkMode,
@@ -74,20 +108,18 @@ class PrimeNetThemeScope extends InheritedWidget {
     required super.child,
   });
 
-  final bool darkMode;
-  final ValueChanged<bool> onThemeChanged;
-
   static PrimeNetThemeScope of(BuildContext context) {
-    final result = context.dependOnInheritedWidgetOfExactType<
-        PrimeNetThemeScope>();
+    final result =
+        context.dependOnInheritedWidgetOfExactType<PrimeNetThemeScope>();
 
-    assert(result != null, 'PrimeNetThemeScope not found');
+    assert(result != null, 'PrimeNetThemeScope not found in widget tree.');
     return result!;
   }
 
   @override
   bool updateShouldNotify(PrimeNetThemeScope oldWidget) {
-    return darkMode != oldWidget.darkMode;
+    return darkMode != oldWidget.darkMode ||
+        onThemeChanged != oldWidget.onThemeChanged;
   }
 }
 
@@ -101,11 +133,11 @@ class PrimeNetShell extends StatefulWidget {
 class _PrimeNetShellState extends State<PrimeNetShell> {
   int selectedIndex = 0;
 
-  final List<Widget> screens = [
-    const HomeScreen(),
-    const UsageScreen(),
-    const SettingsScreen(),
-    const GuideScreen(),
+  static const List<Widget> pages = [
+    HomeScreen(),
+    UsageScreen(),
+    SettingsScreen(),
+    GuideScreen(),
   ];
 
   @override
@@ -113,9 +145,8 @@ class _PrimeNetShellState extends State<PrimeNetShell> {
     return Scaffold(
       body: IndexedStack(
         index: selectedIndex,
-        children: screens,
+        children: pages,
       ),
-
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
         onDestinationSelected: (index) {
