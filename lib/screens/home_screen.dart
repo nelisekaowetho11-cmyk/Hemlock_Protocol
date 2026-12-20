@@ -1,4 +1,5 @@
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -31,6 +32,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = false;
   bool _activated = false;
   bool _hasUnreadMessage = false;
+  bool _checkingMessages = false;
 
   String _deviceId = '';
   String _customMessage = '';
@@ -39,12 +41,29 @@ class _HomeScreenState extends State<HomeScreen> {
   final String _download = '--';
   final String _upload = '--';
 
+  Timer? _messageTimer;
+
   Color get _glowColor => _loading ? orange : blue;
 
   @override
   void initState() {
     super.initState();
     _loadDeviceAndStatus();
+
+    _messageTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) {
+        if (mounted && !_checkingMessages && !_loading) {
+          _refreshStatus(silent: true);
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _messageTimer?.cancel();
+    super.dispose();
   }
 
   Future<String> _getDeviceId() async {
@@ -172,8 +191,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _refreshStatus() async {
-    if (_deviceId.isEmpty) return;
+  Future<void> _refreshStatus({
+    bool silent = false,
+  }) async {
+    if (_deviceId.isEmpty || _checkingMessages) return;
+
+    _checkingMessages = true;
 
     try {
       final response = await _postJson(
@@ -195,16 +218,23 @@ class _HomeScreenState extends State<HomeScreen> {
       final previousMessage =
           prefs.getString('primenet_last_custom_message') ?? '';
 
-      if (message.isNotEmpty && message != previousMessage) {
+      if (message != previousMessage) {
         await prefs.setString(
           'primenet_last_custom_message',
           message,
         );
 
-        await prefs.setBool(
-          'primenet_message_read',
-          false,
-        );
+        if (message.isNotEmpty) {
+          await prefs.setBool(
+            'primenet_message_read',
+            false,
+          );
+        } else {
+          await prefs.setBool(
+            'primenet_message_read',
+            true,
+          );
+        }
       }
 
       final isRead =
@@ -218,13 +248,17 @@ class _HomeScreenState extends State<HomeScreen> {
         _hasUnreadMessage = message.isNotEmpty && !isRead;
       });
     } on SocketException {
-      if (mounted) _showMessage('Turn ON Mobile Data.');
+      if (!silent && mounted) {
+        _showMessage('Turn ON Mobile Data.');
+      }
     } catch (_) {
-      if (mounted) {
+      if (!silent && mounted) {
         _showMessage(
           'Unable to connect to PrimeNet. Please try again.',
         );
       }
+    } finally {
+      _checkingMessages = false;
     }
   }
 
@@ -285,6 +319,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openNotifications() async {
+    if (_deviceId.isNotEmpty) {
+      await _refreshStatus();
+    }
+
+    if (!mounted) return;
+
     final prefs = await SharedPreferences.getInstance();
 
     await prefs.setBool('primenet_message_read', true);
@@ -521,8 +561,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // The circular P control is now the only connection button.
-  // There is no rectangular connection card or CONNECT button.
   Widget _buildConnectionPanel() {
     final glow = _glowColor;
 
@@ -538,7 +576,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 27),
-
         GestureDetector(
           onTap: _loading ? null : _onConnectPressed,
           child: AnimatedContainer(
@@ -588,9 +625,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-
         const SizedBox(height: 27),
-
         AnimatedDefaultTextStyle(
           duration: const Duration(milliseconds: 300),
           style: TextStyle(
@@ -602,9 +637,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _loading ? 'Connecting...' : 'Disconnected',
           ),
         ),
-
         const SizedBox(height: 9),
-
         Text(
           _activated
               ? 'Device activated'
@@ -614,9 +647,7 @@ class _HomeScreenState extends State<HomeScreen> {
             fontSize: 15,
           ),
         ),
-
         const SizedBox(height: 12),
-
         Text(
           _loading
               ? 'Please wait'
