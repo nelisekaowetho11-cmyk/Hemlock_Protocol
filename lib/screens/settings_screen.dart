@@ -16,12 +16,12 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  static const Color blue = Color(0xFF087BFF);
-  static const Color cyan = Color(0xFF00D9FF);
-  static const Color background = Color(0xFF020B25);
-  static const Color card = Color(0xFF08265B);
-  static const Color muted = Color(0xFF9CB9E5);
-  static const Color gold = Color(0xFFFFB900);
+  static const Color blue = Color(0xFF168CFF);
+  static const Color cyan = Color(0xFF00C8FF);
+  static const Color background = Color(0xFF071224);
+  static const Color card = Color(0xFF101F36);
+  static const Color muted = Color(0xFF8FA5C2);
+  static const Color gold = Color(0xFFD3AB4B);
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
@@ -29,11 +29,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
+  // Keep this equal to the version installed in this APK.
   static const String installedVersion = '1.1.0';
 
-  static const String releasesApi =
+  // Internal update source. This URL is never displayed to customers.
+  static const String latestReleaseApi =
       'https://api.github.com/repos/'
-      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases?per_page=20';
+      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases/latest';
 
   String _deviceId = 'Loading...';
 
@@ -137,9 +139,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_deviceId == 'Loading...' ||
         _deviceId.isEmpty ||
         _deviceId == 'Unable to load Device ID') {
-      throw Exception(
-        'Device ID is not ready. Please try again.',
-      );
+      throw Exception('Device ID is not ready. Please try again.');
     }
 
     final client = HttpClient();
@@ -180,9 +180,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           data = decoded;
         }
       } catch (_) {
-        throw Exception(
-          'The panel returned an invalid response.',
-        );
+        throw Exception('The panel returned an invalid response.');
       }
 
       if (response.statusCode < 200 ||
@@ -222,10 +220,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             title: const Row(
               children: [
-                Icon(
-                  Icons.vpn_key_rounded,
-                  color: cyan,
-                ),
+                Icon(Icons.vpn_key_rounded, color: cyan),
                 SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -253,8 +248,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: controller,
                   enabled: !isLoading,
-                  textCapitalization:
-                      TextCapitalization.characters,
+                  textCapitalization: TextCapitalization.characters,
                   style: const TextStyle(
                     color: Colors.white,
                     letterSpacing: 1,
@@ -264,10 +258,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     hintStyle: const TextStyle(color: muted),
                     filled: true,
                     fillColor: background,
-                    prefixIcon: const Icon(
-                      Icons.key,
-                      color: cyan,
-                    ),
+                    prefixIcon: const Icon(Icons.key, color: cyan),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(13),
                     ),
@@ -298,16 +289,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
                 if (isLoading) ...[
                   const SizedBox(height: 18),
-                  const CircularProgressIndicator(
-                    color: gold,
-                  ),
+                  const CircularProgressIndicator(color: gold),
                   const SizedBox(height: 10),
                   const Text(
                     'Contacting PrimeNet panel...',
-                    style: TextStyle(
-                      color: muted,
-                      fontSize: 12,
-                    ),
+                    style: TextStyle(color: muted, fontSize: 12),
                   ),
                 ],
               ],
@@ -345,8 +331,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
 
                         try {
-                          final result =
-                              await _sendTrialCode(code);
+                          final result = await _sendTrialCode(code);
 
                           final prefs =
                               await SharedPreferences.getInstance();
@@ -366,8 +351,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             true,
                           );
 
-                          if (!mounted ||
-                              !dialogContext.mounted) {
+                          if (!mounted || !dialogContext.mounted) {
                             return;
                           }
 
@@ -447,6 +431,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _checkingUpdates = true;
       _updateError = null;
+      _latestVersion = null;
+      _downloadUrl = null;
+      _downloadBytes = null;
     });
 
     final client = HttpClient()
@@ -454,18 +441,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       final request = await client
-          .getUrl(Uri.parse(releasesApi))
+          .getUrl(Uri.parse(latestReleaseApi))
           .timeout(const Duration(seconds: 25));
 
       request.headers.set(
         HttpHeaders.userAgentHeader,
-        'PrimeNet-VPN-App',
+        'PrimeNet-VPN',
       );
 
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/vnd.github+json',
       );
+
+      request.headers.set('Cache-Control', 'no-cache');
 
       final response = await request
           .close()
@@ -478,106 +467,130 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (response.statusCode == 404) {
         throw Exception(
-          'No published GitHub Releases were found. '
-          'Your workflow must publish a Release.',
+          'No update release is available yet. '
+          'A published app release with an APK is required.',
         );
       }
 
-      if (response.statusCode == 403) {
+      if (response.statusCode == 403 ||
+          response.statusCode == 429) {
         throw Exception(
-          'GitHub temporarily limited requests. '
+          'Update checking is temporarily unavailable. '
           'Please try again later.',
         );
       }
 
       if (response.statusCode != 200) {
         throw Exception(
-          'GitHub returned error ${response.statusCode}.',
+          'Could not check for updates. '
+          'Please try again later.',
         );
       }
 
       final decoded = jsonDecode(body);
 
-      if (decoded is! List) {
-        throw Exception('Invalid GitHub releases response.');
+      if (decoded is! Map<String, dynamic>) {
+        throw Exception('The update information is invalid.');
       }
 
-      String? selectedVersion;
-      String? selectedUrl;
-      int selectedBytes = 0;
-
-      for (final releaseItem in decoded) {
-        if (releaseItem is! Map<String, dynamic>) continue;
-
-        if (releaseItem['draft'] == true ||
-            releaseItem['prerelease'] == true) {
-          continue;
-        }
-
-        final tag =
-            (releaseItem['tag_name'] ?? '').toString();
-
-        final version = tag.replaceFirst(
-          RegExp(r'^[vV]'),
-          '',
-        );
-
-        if (_versionParts(version) == null) continue;
-
-        final assets = releaseItem['assets'];
-
-        if (assets is! List) continue;
-
-        for (final assetItem in assets) {
-          if (assetItem is! Map<String, dynamic>) continue;
-
-          final name =
-              (assetItem['name'] ?? '').toString();
-
-          if (!name.toLowerCase().endsWith('.apk')) continue;
-
-          final url =
-              (assetItem['browser_download_url'] ?? '')
-                  .toString();
-
-          final uri = Uri.tryParse(url);
-
-          if (uri == null ||
-              uri.scheme != 'https' ||
-              uri.host != 'github.com') {
-            continue;
-          }
-
-          if (selectedVersion == null ||
-              _compareVersions(version, selectedVersion) > 0) {
-            selectedVersion = version;
-            selectedUrl = url;
-            selectedBytes =
-                (assetItem['size'] as num?)?.toInt() ?? 0;
-          }
-        }
+      if (decoded['draft'] == true ||
+          decoded['prerelease'] == true) {
+        throw Exception('No stable update is available yet.');
       }
 
-      if (selectedVersion == null || selectedUrl == null) {
+      final tag = (decoded['tag_name'] ?? '').toString();
+
+      final version = tag.replaceFirst(
+        RegExp(r'^[vV]'),
+        '',
+      );
+
+      if (_versionParts(version) == null) {
+        throw Exception('The published version number is invalid.');
+      }
+
+      final assets = decoded['assets'];
+
+      if (assets is! List || assets.isEmpty) {
         throw Exception(
-          'No published release with a valid APK was found. '
-          'Attach an APK file to a GitHub Release.',
+          'The latest release has no APK attached yet.',
         );
       }
+
+      String? apkUrl;
+      int apkSize = 0;
+
+      // Prefer a universal APK when one is available.
+      final apkAssets = assets.where((item) {
+        if (item is! Map<String, dynamic>) return false;
+
+        final name = (item['name'] ?? '').toString();
+        return name.toLowerCase().endsWith('.apk');
+      }).toList();
+
+      if (apkAssets.isEmpty) {
+        throw Exception(
+          'No APK was attached to the latest release.',
+        );
+      }
+
+      apkAssets.sort((a, b) {
+        final aName =
+            (a['name'] ?? '').toString().toLowerCase();
+        final bName =
+            (b['name'] ?? '').toString().toLowerCase();
+
+        final aUniversal = aName.contains('universal');
+        final bUniversal = bName.contains('universal');
+
+        if (aUniversal && !bUniversal) return -1;
+        if (!aUniversal && bUniversal) return 1;
+        return 0;
+      });
+
+      final selectedAsset = apkAssets.first
+          as Map<String, dynamic>;
+
+      final candidateUrl =
+          (selectedAsset['browser_download_url'] ?? '')
+              .toString();
+
+      final uri = Uri.tryParse(candidateUrl);
+
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          uri.host != 'github.com') {
+        throw Exception('The update download link is invalid.');
+      }
+
+      apkUrl = candidateUrl;
+      apkSize =
+          (selectedAsset['size'] as num?)?.toInt() ?? 0;
 
       if (!mounted) return;
 
       setState(() {
-        _latestVersion = selectedVersion;
-        _downloadUrl = selectedUrl;
-        _downloadBytes = selectedBytes;
+        _latestVersion = version;
+        _downloadUrl = apkUrl;
+        _downloadBytes = apkSize;
       });
+    } on SocketException {
+      if (mounted) {
+        setState(() {
+          _updateError =
+              'No internet connection. Check your connection and try again.';
+        });
+      }
+    } on HttpException {
+      if (mounted) {
+        setState(() {
+          _updateError =
+              'The update service could not be reached. Try again later.';
+        });
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
-          _latestVersion = null;
-          _downloadUrl = null;
-          _downloadBytes = null;
           _updateError = error
               .toString()
               .replaceFirst('Exception: ', '');
@@ -646,19 +659,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [
-            Color(0xFF0A3470),
-            Color(0xFF061B43),
+            Color(0xFF142A47),
+            Color(0xFF0D1C32),
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: cyan.withValues(alpha: 0.23),
+          color: cyan.withValues(alpha: 0.18),
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withValues(alpha: 0.10),
+            color: blue.withValues(alpha: 0.08),
             blurRadius: 17,
           ),
         ],
@@ -688,7 +701,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: blue.withValues(alpha: 0.18),
+                color: blue.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(15),
                 border: Border.all(
                   color: iconColor.withValues(alpha: 0.25),
@@ -761,7 +774,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SizedBox(width: 13),
             Expanded(
               child: Text(
-                'Dark theme is currently the only available theme.',
+                'PrimeNet uses the matching dark blue theme across the app.',
                 style: TextStyle(
                   color: Colors.white70,
                   height: 1.5,
@@ -852,8 +865,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 13),
                           const Expanded(
                             child: Column(
-                              crossAxisAlignment:
-                                  CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   'PrimeNet VPN',
@@ -886,11 +898,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (_latestVersion != null)
                       _card(
                         child: Column(
-                          crossAxisAlignment:
-                              CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              'LATEST RELEASE',
+                              'LATEST VERSION',
                               style: TextStyle(
                                 color: cyan,
                                 fontSize: 11,
@@ -914,14 +925,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   : _compareVersions(
                                         _latestVersion!,
                                         installedVersion,
-                                      ) ==
-                                      0
+                                      ) == 0
                                       ? 'You are using the latest version.'
-                                      : 'The published release is older than this installed version.',
+                                      : 'The available release is older than this installed version.',
                               style: TextStyle(
-                                color: _hasNewerVersion
-                                    ? gold
-                                    : cyan,
+                                color: _hasNewerVersion ? gold : cyan,
                                 fontSize: 13,
                               ),
                             ),
@@ -1025,8 +1033,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 13),
                     const Text(
-                      'The APK download opens through Android. '
-                      'You must confirm installation.',
+                      'After downloading, open the APK and confirm installation.',
                       style: TextStyle(
                         color: muted,
                         fontSize: 11,
@@ -1156,7 +1163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _settingTile(
               icon: Icons.palette_outlined,
               title: 'Theme',
-              subtitle: 'Dark theme is currently available',
+              subtitle: 'PrimeNet dark blue theme',
               onTap: _showThemeDialog,
             ),
             const SizedBox(height: 12),
@@ -1179,7 +1186,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const Row(
                     children: [
                       CircleAvatar(
-                        backgroundColor: Color(0xFF174B80),
+                        backgroundColor: Color(0xFF183653),
                         child: Icon(
                           Icons.vpn_key_rounded,
                           color: cyan,
@@ -1380,5 +1387,5 @@ class _SectionHeading extends StatelessWidget {
 }
 
 class SettingsScreenColors {
-  static const Color cyan = Color(0xFF00D9FF);
+  static const Color cyan = Color(0xFF00C8FF);
 }
