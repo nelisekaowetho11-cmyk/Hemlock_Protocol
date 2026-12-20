@@ -37,9 +37,9 @@ class _HomeScreenState extends State<HomeScreen> {
   String _deviceId = '';
   String _customMessage = '';
   String _connectionTime = '00:00:00';
-
-  final String _download = '--';
-  final String _upload = '--';
+  String _connectionStatus = 'Disconnected';
+  String _download = '--';
+  String _upload = '--';
 
   Timer? _messageTimer;
 
@@ -68,19 +68,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<String> _getDeviceId() async {
     final prefs = await SharedPreferences.getInstance();
-
     String id = prefs.getString('primenet_device_id') ?? '';
 
     if (id.isEmpty) {
       final random = Random.secure();
-
       final value = List.generate(
         32,
         (_) => random.nextInt(16).toRadixString(16),
       ).join();
 
       id = 'PN-$value';
-
       await prefs.setString('primenet_device_id', id);
     }
 
@@ -104,7 +101,6 @@ class _HomeScreenState extends State<HomeScreen> {
         HttpHeaders.acceptHeader,
         'application/json',
       );
-
       request.write(jsonEncode(body));
 
       final response = await request.close()
@@ -115,25 +111,27 @@ class _HomeScreenState extends State<HomeScreen> {
           .join()
           .timeout(const Duration(seconds: 20));
 
-      if (responseBody.isEmpty) return {};
+      if (responseBody.isEmpty) {
+        throw Exception('Empty response from PrimeNet.');
+      }
 
       final decoded = jsonDecode(responseBody);
 
-      if (decoded is Map<String, dynamic>) {
-        if (response.statusCode < 200 ||
-            response.statusCode >= 300 ||
-            decoded['success'] == false) {
-          throw Exception(
-            decoded['message'] ??
-                decoded['error'] ??
-                'Request failed.',
-          );
-        }
-
-        return decoded;
+      if (decoded is! Map<String, dynamic>) {
+        throw Exception('Invalid PrimeNet response.');
       }
 
-      return {};
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          decoded['success'] == false) {
+        throw Exception(
+          decoded['message'] ??
+              decoded['error'] ??
+              'Request failed.',
+        );
+      }
+
+      return decoded;
     } finally {
       client.close(force: true);
     }
@@ -143,11 +141,9 @@ class _HomeScreenState extends State<HomeScreen> {
     Map<String, dynamic> response,
   ) {
     final account = response['account'];
-
     if (account is Map<String, dynamic>) {
       return account;
     }
-
     return response;
   }
 
@@ -174,26 +170,17 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadDeviceAndStatus() async {
     try {
       final id = await _getDeviceId();
-
       if (!mounted) return;
 
-      setState(() {
-        _deviceId = id;
-      });
-
+      setState(() => _deviceId = id);
       await _refreshStatus();
     } catch (_) {
       if (!mounted) return;
-
-      setState(() {
-        _activated = false;
-      });
+      setState(() => _activated = false);
     }
   }
 
-  Future<void> _refreshStatus({
-    bool silent = false,
-  }) async {
+  Future<void> _refreshStatus({bool silent = false}) async {
     if (_deviceId.isEmpty || _checkingMessages) return;
 
     _checkingMessages = true;
@@ -223,18 +210,10 @@ class _HomeScreenState extends State<HomeScreen> {
           'primenet_last_custom_message',
           message,
         );
-
-        if (message.isNotEmpty) {
-          await prefs.setBool(
-            'primenet_message_read',
-            false,
-          );
-        } else {
-          await prefs.setBool(
-            'primenet_message_read',
-            true,
-          );
-        }
+        await prefs.setBool(
+          'primenet_message_read',
+          message.isEmpty,
+        );
       }
 
       final isRead =
@@ -251,7 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!silent && mounted) {
         _showMessage('Turn ON Mobile Data.');
       }
-    } catch (_) {
+    } catch (error) {
       if (!silent && mounted) {
         _showMessage(
           'Unable to connect to PrimeNet. Please try again.',
@@ -267,6 +246,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _loading = true;
+      _connectionStatus = 'Checking account...';
     });
 
     try {
@@ -275,7 +255,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final response = await _postJson(
-        '/api/client/status',
+        '/api/client/config',
         {'device_id': _deviceId},
       );
 
@@ -283,37 +263,72 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (!mounted) return;
 
-      setState(() {
-        _activated = active;
-      });
+      setState(() => _activated = active);
 
       if (!active) {
-        _showMessage(
-          'Your device is not activated yet. '
-          'Try to contact the owner.',
-        );
+        setState(() => _connectionStatus = 'Disconnected');
+        _showMessage('Your device is not activated.');
         return;
       }
 
+      final config = response['config'];
+
+      if (config is! Map<String, dynamic>) {
+        setState(() => _connectionStatus = 'Disconnected');
+        _showMessage('No valid VPN configuration was returned.');
+        return;
+      }
+
+      final protocol =
+          (config['protocol'] ?? '').toString().toLowerCase();
+
+      const supportedProtocols = {
+        'vless',
+        'vmess',
+        'trojan',
+        'shadowsocks',
+      };
+
+      if (!supportedProtocols.contains(protocol)) {
+        setState(() => _connectionStatus = 'Disconnected');
+        _showMessage('Unsupported VPN protocol: $protocol');
+        return;
+      }
+
+      final server = (config['server'] ?? '').toString().trim();
+      final port = int.tryParse('${config['port'] ?? ''}');
+      final secret =
+          (config['secret'] ?? '').toString().trim();
+
+      if (server.isEmpty ||
+          port == null ||
+          port < 1 ||
+          port > 65535 ||
+          secret.isEmpty) {
+        setState(() => _connectionStatus = 'Disconnected');
+        _showMessage('The VPN configuration is incomplete.');
+        return;
+      }
+
+      setState(() => _connectionStatus = 'Disconnected');
+
       _showMessage(
-        'Your device is activated, but the VPN engine '
-        'is not configured yet.',
+        'Account verified. VPN engine integration is still required '
+        'before a tunnel can start.',
       );
     } on SocketException {
       if (mounted) {
+        setState(() => _connectionStatus = 'Disconnected');
         _showMessage('Turn ON Mobile Data.');
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        _showMessage(
-          'Unable to verify your device. Please try again.',
-        );
+        setState(() => _connectionStatus = 'Disconnected');
+        _showMessage(error.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
       if (mounted) {
-        setState(() {
-          _loading = false;
-        });
+        setState(() => _loading = false);
       }
     }
   }
@@ -326,14 +341,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
-
     await prefs.setBool('primenet_message_read', true);
 
     if (!mounted) return;
 
-    setState(() {
-      _hasUnreadMessage = false;
-    });
+    setState(() => _hasUnreadMessage = false);
 
     showDialog<void>(
       context: context,
@@ -388,10 +400,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _contactSeller() async {
     try {
-      await launchUrl(
+      final opened = await launchUrl(
         Uri.parse(whatsappUrl),
         mode: LaunchMode.externalApplication,
       );
+
+      if (!opened && mounted) {
+        _showMessage('Unable to open WhatsApp.');
+      }
     } catch (_) {
       if (mounted) {
         _showMessage('Unable to open WhatsApp.');
@@ -454,60 +470,61 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildHeader() {
     return Column(
       children: [
-        Row(
-          children: [
-            const Spacer(),
-            const SizedBox(width: 40),
-            const Expanded(
-              child: Text(
-                'PrimeNet VPN',
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 29,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -0.7,
+        SizedBox(
+          height: 48,
+          width: double.infinity,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              const Center(
+                child: Text(
+                  'PrimeNet VPN',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 29,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.7,
+                  ),
                 ),
               ),
-            ),
-            SizedBox(
-              width: 40,
-              child: Stack(
-                children: [
-                  IconButton(
-                    onPressed: _openNotifications,
-                    icon: const Icon(
-                      Icons.notifications_rounded,
-                      color: Colors.white,
-                      size: 26,
-                    ),
-                  ),
-                  if (_hasUnreadMessage)
-                    Positioned(
-                      right: 8,
-                      top: 7,
-                      child: Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(
-                          color: Colors.redAccent,
-                          shape: BoxShape.circle,
+              Positioned(
+                right: 0,
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Stack(
+                    children: [
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: _openNotifications,
+                        icon: const Icon(
+                          Icons.notifications_rounded,
+                          color: Colors.white,
+                          size: 26,
                         ),
                       ),
-                    ),
-                ],
+                      if (_hasUnreadMessage)
+                        const Positioned(
+                          right: 5,
+                          top: 5,
+                          child: CircleAvatar(
+                            radius: 4.5,
+                            backgroundColor: Colors.redAccent,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: 9),
         const Text(
           'Contact the owner',
-          style: TextStyle(
-            color: cyan,
-            fontSize: 13,
-          ),
+          style: TextStyle(color: cyan, fontSize: 13),
         ),
         const SizedBox(height: 11),
         InkWell(
@@ -592,10 +609,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
                 stops: const [0, 0.55, 1],
               ),
-              border: Border.all(
-                color: glow,
-                width: 3.5,
-              ),
+              border: Border.all(color: glow, width: 3.5),
               boxShadow: [
                 BoxShadow(
                   color: glow.withValues(alpha: 0.65),
@@ -634,24 +648,17 @@ class _HomeScreenState extends State<HomeScreen> {
             fontWeight: FontWeight.w900,
           ),
           child: Text(
-            _loading ? 'Connecting...' : 'Disconnected',
+            _loading ? 'Checking...' : _connectionStatus,
           ),
         ),
         const SizedBox(height: 9),
         Text(
-          _activated
-              ? 'Device activated'
-              : 'Device not activated',
-          style: const TextStyle(
-            color: muted,
-            fontSize: 15,
-          ),
+          _activated ? 'Device activated' : 'Device not activated',
+          style: const TextStyle(color: muted, fontSize: 15),
         ),
         const SizedBox(height: 12),
         Text(
-          _loading
-              ? 'Please wait'
-              : 'Tap the circle to connect',
+          _loading ? 'Please wait' : 'Tap the circle to connect',
           style: TextStyle(
             color: _loading ? orange : cyan,
             fontSize: 12,
@@ -747,11 +754,7 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     return Row(
       children: [
-        Icon(
-          icon,
-          color: cyan,
-          size: 27,
-        ),
+        Icon(icon, color: cyan, size: 27),
         const SizedBox(width: 9),
         Expanded(
           child: Column(
