@@ -1,23 +1,78 @@
 
-name: primenet_vpn
-description: PrimeNet VPN Android application.
-publish_to: 'none'
-version: 1.0.0+1
+name: PrimeNet VPN - Automatic Build and Updates
 
-environment:
-  sdk: '>=3.7.0 <4.0.0'
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
 
-dependencies:
-  flutter:
-    sdk: flutter
-  shared_preferences: ^2.5.3
-  url_launcher: ^6.3.2
-  sing_box: ^1.1.1
+permissions:
+  contents: write
 
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^5.0.0
+jobs:
+  build:
+    name: Build and Publish PrimeNet VPN
+    runs-on: ubuntu-latest
 
-flutter:
-  uses-material-design: true
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Read App Version
+        id: version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d '+' -f 1)
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart Code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Build Android APK
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.version.outputs.version }}" \
+            --build-number="${{ steps.version.outputs.build_number }}"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimeNet-VPN-${{ steps.version.outputs.version }}
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Publish Automatic Release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}-${{ steps.version.outputs.build_number }}
+          name: PrimeNet VPN v${{ steps.version.outputs.version }} Build ${{ steps.version.outputs.build_number }}
+          body: |
+            PrimeNet VPN automatic release.
+            Version: ${{ steps.version.outputs.version }}
+            Build: ${{ steps.version.outputs.build_number }}
+          files: build/app/outputs/flutter-apk/app-release.apk
+          fail_on_unmatched_files: true
+          make_latest: true
