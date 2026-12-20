@@ -19,11 +19,12 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color panel = Color(0xFF08265B);
   static const Color blue = Color(0xFF087BFF);
   static const Color cyan = Color(0xFF00D9FF);
-  static const Color gold = Color(0xFFFFB900);
+  static const Color orange = Color(0xFFFF8A00);
   static const Color muted = Color(0xFF9CB9E5);
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
+
   static const String whatsappUrl =
       'https://wa.me/27728582891';
 
@@ -38,7 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final String _download = '--';
   final String _upload = '--';
 
-  Color get _glowColor => _loading ? gold : blue;
+  Color get _glowColor => _loading ? orange : blue;
 
   @override
   void initState() {
@@ -48,16 +49,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<String> _getDeviceId() async {
     final prefs = await SharedPreferences.getInstance();
+
     String id = prefs.getString('primenet_device_id') ?? '';
 
     if (id.isEmpty) {
       final random = Random.secure();
+
       final value = List.generate(
         32,
         (_) => random.nextInt(16).toRadixString(16),
       ).join();
 
       id = 'PN-$value';
+
       await prefs.setString('primenet_device_id', id);
     }
 
@@ -68,26 +72,45 @@ class _HomeScreenState extends State<HomeScreen> {
     String endpoint,
     Map<String, dynamic> body,
   ) async {
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 15);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
 
     try {
-      final request = await client.postUrl(
-        Uri.parse('$panelUrl$endpoint'),
-      );
+      final request = await client
+          .postUrl(Uri.parse('$panelUrl$endpoint'))
+          .timeout(const Duration(seconds: 20));
 
       request.headers.contentType = ContentType.json;
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
+
       request.write(jsonEncode(body));
 
-      final response = await request.close();
-      final responseBody =
-          await response.transform(utf8.decoder).join();
+      final response = await request.close()
+          .timeout(const Duration(seconds: 20));
+
+      final responseBody = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 20));
 
       if (responseBody.isEmpty) return {};
 
       final decoded = jsonDecode(responseBody);
 
       if (decoded is Map<String, dynamic>) {
+        if (response.statusCode < 200 ||
+            response.statusCode >= 300 ||
+            decoded['success'] == false) {
+          throw Exception(
+            decoded['message'] ??
+                decoded['error'] ??
+                'Request failed.',
+          );
+        }
+
         return decoded;
       }
 
@@ -243,7 +266,9 @@ class _HomeScreenState extends State<HomeScreen> {
         'is not configured yet.',
       );
     } on SocketException {
-      if (mounted) _showMessage('Turn ON Mobile Data.');
+      if (mounted) {
+        _showMessage('Turn ON Mobile Data.');
+      }
     } catch (_) {
       if (mounted) {
         _showMessage(
@@ -362,9 +387,9 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.fromLTRB(18, 12, 18, 25),
             children: [
               _buildHeader(),
-              const SizedBox(height: 24),
+              const SizedBox(height: 25),
               _buildConnectionPanel(),
-              const SizedBox(height: 18),
+              const SizedBox(height: 22),
               _buildStatistics(),
               const SizedBox(height: 18),
               _buildActivationCard(),
@@ -392,74 +417,66 @@ class _HomeScreenState extends State<HomeScreen> {
         Row(
           children: [
             const Spacer(),
-            const Icon(
-              Icons.workspace_premium_rounded,
-              color: gold,
-              size: 42,
-            ),
-            const Spacer(),
-            Stack(
-              children: [
-                IconButton(
-                  onPressed: _openNotifications,
-                  icon: const Icon(
-                    Icons.notifications_rounded,
-                    color: Colors.white,
-                    size: 26,
-                  ),
+            const SizedBox(width: 40),
+            const Expanded(
+              child: Text(
+                'PrimeNet VPN',
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 29,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.7,
                 ),
-                if (_hasUnreadMessage)
-                  Positioned(
-                    right: 9,
-                    top: 8,
-                    child: Container(
-                      width: 9,
-                      height: 9,
-                      decoration: const BoxDecoration(
-                        color: Colors.redAccent,
-                        shape: BoxShape.circle,
-                      ),
+              ),
+            ),
+            SizedBox(
+              width: 40,
+              child: Stack(
+                children: [
+                  IconButton(
+                    onPressed: _openNotifications,
+                    icon: const Icon(
+                      Icons.notifications_rounded,
+                      color: Colors.white,
+                      size: 26,
                     ),
                   ),
-              ],
+                  if (_hasUnreadMessage)
+                    Positioned(
+                      right: 8,
+                      top: 7,
+                      child: Container(
+                        width: 9,
+                        height: 9,
+                        decoration: const BoxDecoration(
+                          color: Colors.redAccent,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),
-        const Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: 'PrimeNet ',
-                style: TextStyle(color: Colors.white),
-              ),
-              TextSpan(
-                text: 'VPN',
-                style: TextStyle(color: cyan),
-              ),
-            ],
-          ),
-          style: TextStyle(
-            fontSize: 29,
-            fontWeight: FontWeight.w900,
-            letterSpacing: -0.7,
-          ),
-        ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 9),
         const Text(
           'Contact the owner',
           style: TextStyle(
             color: cyan,
-            fontSize: 12,
+            fontSize: 13,
           ),
         ),
-        const SizedBox(height: 9),
+        const SizedBox(height: 11),
         InkWell(
           onTap: _contactSeller,
           borderRadius: BorderRadius.circular(25),
           child: Container(
             padding: const EdgeInsets.symmetric(
-              horizontal: 17,
-              vertical: 8,
+              horizontal: 19,
+              vertical: 9,
             ),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
@@ -493,6 +510,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
+                    fontSize: 15,
                   ),
                 ),
               ],
@@ -503,56 +521,35 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // The circular P control is now the only connection button.
+  // There is no rectangular connection card or CONNECT button.
   Widget _buildConnectionPanel() {
     final glow = _glowColor;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 22, 18, 22),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xFF0B3678),
-            Color(0xFF061B48),
-            Color(0xFF03102F),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(27),
-        border: Border.all(
-          color: glow.withValues(alpha: 0.75),
-          width: 1.4,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: glow.withValues(alpha: 0.22),
-            blurRadius: 25,
-            spreadRadius: 2,
+    return Column(
+      children: [
+        const Text(
+          'YOUR CONNECTION',
+          style: TextStyle(
+            color: muted,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 2.2,
+            fontSize: 13,
           ),
-        ],
-      ),
-      child: Column(
-        children: [
-          const Text(
-            'YOUR CONNECTION',
-            style: TextStyle(
-              color: muted,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 2.2,
-              fontSize: 12,
-            ),
-          ),
-          const SizedBox(height: 24),
+        ),
+        const SizedBox(height: 27),
 
-          AnimatedContainer(
+        GestureDetector(
+          onTap: _loading ? null : _onConnectPressed,
+          child: AnimatedContainer(
             duration: const Duration(milliseconds: 350),
-            width: 190,
-            height: 190,
+            width: 220,
+            height: 220,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: RadialGradient(
                 colors: [
-                  glow.withValues(alpha: 0.65),
+                  glow.withValues(alpha: 0.85),
                   const Color(0xFF06418B),
                   const Color(0xFF020D2B),
                 ],
@@ -560,100 +557,77 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               border: Border.all(
                 color: glow,
-                width: 3,
+                width: 3.5,
               ),
               boxShadow: [
                 BoxShadow(
                   color: glow.withValues(alpha: 0.65),
-                  blurRadius: _loading ? 38 : 25,
-                  spreadRadius: _loading ? 7 : 3,
+                  blurRadius: _loading ? 42 : 30,
+                  spreadRadius: _loading ? 9 : 4,
                 ),
               ],
             ),
             child: Center(
               child: _loading
                   ? const SizedBox(
-                      width: 48,
-                      height: 48,
+                      width: 55,
+                      height: 55,
                       child: CircularProgressIndicator(
-                        color: gold,
-                        strokeWidth: 4,
+                        color: orange,
+                        strokeWidth: 5,
                       ),
                     )
                   : const Text(
                       'P',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 92,
+                        fontSize: 100,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
             ),
           ),
+        ),
 
-          const SizedBox(height: 22),
+        const SizedBox(height: 27),
 
-          AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 300),
-            style: TextStyle(
-              color: _loading ? gold : Colors.white,
-              fontSize: 25,
-              fontWeight: FontWeight.w900,
-            ),
-            child: Text(
-              _loading ? 'Checking...' : 'Disconnected',
-            ),
+        AnimatedDefaultTextStyle(
+          duration: const Duration(milliseconds: 300),
+          style: TextStyle(
+            color: _loading ? orange : Colors.white,
+            fontSize: 27,
+            fontWeight: FontWeight.w900,
           ),
-
-          const SizedBox(height: 8),
-
-          Text(
-            _activated
-                ? 'Device activated'
-                : 'Device not activated',
-            style: const TextStyle(
-              color: muted,
-              fontSize: 14,
-            ),
+          child: Text(
+            _loading ? 'Connecting...' : 'Disconnected',
           ),
+        ),
 
-          const SizedBox(height: 24),
+        const SizedBox(height: 9),
 
-          SizedBox(
-            width: double.infinity,
-            height: 57,
-            child: ElevatedButton(
-              onPressed: _loading ? null : _onConnectPressed,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: blue,
-                disabledBackgroundColor: gold.withValues(alpha: 0.7),
-                foregroundColor: Colors.white,
-                elevation: 8,
-                shadowColor: blue.withValues(alpha: 0.5),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(17),
-                ),
-              ),
-              child: _loading
-                  ? const Text(
-                      'PLEASE WAIT...',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.5,
-                      ),
-                    )
-                  : const Text(
-                      'CONNECT',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 2,
-                        fontSize: 16,
-                      ),
-                    ),
-            ),
+        Text(
+          _activated
+              ? 'Device activated'
+              : 'Device not activated',
+          style: const TextStyle(
+            color: muted,
+            fontSize: 15,
           ),
-        ],
-      ),
+        ),
+
+        const SizedBox(height: 12),
+
+        Text(
+          _loading
+              ? 'Please wait'
+              : 'Tap the circle to connect',
+          style: TextStyle(
+            color: _loading ? orange : cyan,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     );
   }
 
