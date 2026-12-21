@@ -34,7 +34,7 @@ jobs:
           echo "Building PrimeNet VPN v$VERSION"
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -66,17 +66,22 @@ jobs:
 
       - name: Publish Automatic Release
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: PrimeNet VPN v${{ steps.version.outputs.version }}
-          body: |
-            PrimeNet VPN automatic release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.version }}"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
 
-            Version: ${{ steps.version.outputs.version }}
-            Build: ${{ steps.version.outputs.build_number }}
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "PrimeNet VPN $TAG" \
+              --notes "Automatic PrimeNet VPN release. Build: ${{ steps.version.outputs.build_number }}" \
+              --latest
+          else
+            gh release create "$TAG" "$APK" \
+              --title "PrimeNet VPN $TAG" \
+              --notes "Automatic PrimeNet VPN release. Build: ${{ steps.version.outputs.build_number }}" \
+              --latest
+          fi
 
-            Install the attached APK to update PrimeNet VPN.
-          files: build/app/outputs/flutter-apk/app-release.apk
-          fail_on_unmatched_files: true
-          make_latest: true
+          gh release upload "$TAG" "$APK" --clobber
