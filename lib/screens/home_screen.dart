@@ -313,6 +313,43 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  dynamic _firstValue(
+    Map<String, dynamic> config,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final value = config[key];
+
+      if (value != null && value.toString().trim().isNotEmpty) {
+        return value;
+      }
+    }
+
+    return null;
+  }
+
+  String _configString(
+    Map<String, dynamic> config,
+    List<String> keys, {
+    String fallback = '',
+  }) {
+    return (_firstValue(config, keys) ?? fallback)
+        .toString()
+        .trim();
+  }
+
+  bool _configBool(dynamic value) {
+    if (value is bool) return value;
+
+    final text = value?.toString().toLowerCase().trim() ?? '';
+
+    return text == 'true' ||
+        text == '1' ||
+        text == 'yes' ||
+        text == 'enabled' ||
+        text == 'on';
+  }
+
   List<String> _readAlpn(dynamic value) {
     if (value is List) {
       return value.map((item) => item.toString()).toList();
@@ -332,12 +369,29 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<String, dynamic> _buildOutbound(
     Map<String, dynamic> config,
   ) {
-    final protocol =
-        (config['protocol'] ?? '').toString().toLowerCase();
+    final protocol = _configString(
+      config,
+      ['protocol', 'type'],
+    ).toLowerCase();
 
-    final server = (config['server'] ?? '').toString().trim();
-    final port = int.tryParse('${config['port'] ?? ''}');
-    final secret = (config['secret'] ?? '').toString().trim();
+    final server = _configString(
+      config,
+      ['server', 'target_server', 'address', 'host'],
+    );
+
+    final port = int.tryParse(
+      _configString(config, ['port', 'server_port']),
+    );
+
+    final secret = _configString(
+      config,
+      [
+        'secret',
+        'uuid',
+        'password',
+        'user_id',
+      ],
+    );
 
     if (server.isEmpty ||
         port == null ||
@@ -345,22 +399,47 @@ class _HomeScreenState extends State<HomeScreen> {
         port > 65535 ||
         secret.isEmpty) {
       throw Exception(
-        'The VPN server configuration is incomplete.',
+        'The panel configuration is incomplete. '
+        'Check Target Server, Port and UUID/password.',
       );
     }
 
-    final proxyEnabled = config['proxy'] == true;
-    final proxyAddress =
-        (config['proxy_address'] ?? '').toString().trim();
-    final payload = (config['payload'] ?? '').toString().trim();
+    final proxyAddress = _configString(
+      config,
+      [
+        'proxy_address',
+        'proxy_server',
+        'http_proxy',
+      ],
+    );
 
-    if (proxyEnabled ||
-        proxyAddress.isNotEmpty ||
-        payload.isNotEmpty) {
+    final proxyValue = config['proxy'];
+
+    final proxyEnabled =
+        _configBool(proxyValue) || proxyAddress.isNotEmpty;
+
+    final payload = _configString(
+      config,
+      [
+        'payload',
+        'custom_payload',
+        'http_payload',
+      ],
+    );
+
+    if (payload.isNotEmpty) {
       throw Exception(
-        'This profile requires a proxy or custom payload. '
-        'That connection format must be mapped before use. '
-        'PrimeNet has not ignored these settings.',
+        'This account uses a custom payload. '
+        'The standard sing-box outbound does not support '
+        'that payload format.',
+      );
+    }
+
+    if (proxyEnabled) {
+      throw Exception(
+        'This account has a proxy configured. '
+        'The proxy connection format must be provided '
+        'by the panel before it can be mapped safely.',
       );
     }
 
@@ -375,20 +454,30 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'vless':
         outbound['uuid'] = secret;
         break;
+
       case 'vmess':
         outbound['uuid'] = secret;
-        outbound['security'] =
-            (config['cipher'] ?? 'auto').toString();
-        outbound['alter_id'] =
-            int.tryParse('${config['alter_id'] ?? 0}') ?? 0;
+        outbound['security'] = _configString(
+          config,
+          ['cipher', 'method'],
+          fallback: 'auto',
+        );
+        outbound['alter_id'] = int.tryParse(
+              _configString(config, ['alter_id']),
+            ) ??
+            0;
         break;
+
       case 'trojan':
         outbound['password'] = secret;
         break;
+
       case 'shadowsocks':
       case 'ss':
-        final method =
-            (config['method'] ?? '').toString().trim();
+        final method = _configString(
+          config,
+          ['method', 'cipher'],
+        );
 
         if (method.isEmpty) {
           throw Exception(
@@ -399,29 +488,53 @@ class _HomeScreenState extends State<HomeScreen> {
         outbound['method'] = method;
         outbound['password'] = secret;
         break;
+
       default:
-        throw Exception('Unsupported VPN protocol: $protocol');
+        throw Exception(
+          'Unsupported VPN protocol: $protocol',
+        );
     }
 
-    final security =
-        (config['security'] ?? 'none').toString().toLowerCase();
+    // VLESS account is configured for TLS.
+    // If the panel explicitly supplies a security value,
+    // that value is respected.
+    final security = _configString(
+      config,
+      ['security', 'tls_mode'],
+      fallback: protocol == 'vless' ? 'tls' : 'none',
+    ).toLowerCase();
 
     if (security == 'tls' || security == 'reality') {
-      final sni = (config['sni'] ?? '').toString().trim();
+      final sni = _configString(
+        config,
+        [
+          'sni',
+          'server_name',
+          'server_name_indication',
+        ],
+      );
 
-      final tls = <String, dynamic>{'enabled': true};
-
-      if (sni.isNotEmpty) {
-        tls['server_name'] = sni;
+      if (sni.isEmpty) {
+        throw Exception(
+          'TLS is enabled, but the SNI/server name is missing.',
+        );
       }
 
+      final tls = <String, dynamic>{
+        'enabled': true,
+        'server_name': sni,
+      };
+
       final alpn = _readAlpn(config['alpn']);
+
       if (alpn.isNotEmpty) {
         tls['alpn'] = alpn;
       }
 
-      final fingerprint =
-          (config['fingerprint'] ?? '').toString().trim();
+      final fingerprint = _configString(
+        config,
+        ['fingerprint', 'utls_fingerprint'],
+      );
 
       if (fingerprint.isNotEmpty) {
         tls['utls'] = {
@@ -431,13 +544,20 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (security == 'reality') {
-        final publicKey =
-            (config['public_key'] ?? '').toString().trim();
-        final shortId =
-            (config['short_id'] ?? '').toString().trim();
+        final publicKey = _configString(
+          config,
+          ['public_key', 'reality_public_key'],
+        );
+
+        final shortId = _configString(
+          config,
+          ['short_id', 'reality_short_id'],
+        );
 
         if (publicKey.isEmpty) {
-          throw Exception('The Reality public key is missing.');
+          throw Exception(
+            'The Reality public key is missing.',
+          );
         }
 
         tls['utls'] ??= {
@@ -455,15 +575,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
       outbound['tls'] = tls;
     } else if (security != 'none' && security.isNotEmpty) {
-      throw Exception('Unsupported security setting: $security');
+      throw Exception(
+        'Unsupported security setting: $security',
+      );
     }
 
-    final transport =
-        (config['transport'] ?? 'tcp').toString().toLowerCase();
+    final transport = _configString(
+      config,
+      ['transport', 'network'],
+      fallback: 'tcp',
+    ).toLowerCase();
 
     if (transport == 'ws') {
-      final path = (config['path'] ?? '').toString();
-      final host = (config['host'] ?? '').toString().trim();
+      final path = _configString(config, ['path', 'ws_path']);
+      final host = _configString(config, ['host', 'ws_host']);
 
       outbound['transport'] = {
         'type': 'ws',
@@ -471,16 +596,18 @@ class _HomeScreenState extends State<HomeScreen> {
         if (host.isNotEmpty) 'headers': {'Host': host},
       };
     } else if (transport == 'grpc') {
-      final serviceName =
-          (config['service_name'] ?? '').toString();
+      final serviceName = _configString(
+        config,
+        ['service_name', 'grpc_service_name'],
+      );
 
       outbound['transport'] = {
         'type': 'grpc',
         if (serviceName.isNotEmpty) 'service_name': serviceName,
       };
     } else if (transport == 'httpupgrade') {
-      final path = (config['path'] ?? '').toString();
-      final host = (config['host'] ?? '').toString().trim();
+      final path = _configString(config, ['path']);
+      final host = _configString(config, ['host']);
 
       outbound['transport'] = {
         'type': 'httpupgrade',
@@ -490,18 +617,22 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (transport == 'tcp' || transport.isEmpty) {
       // TCP is the default transport.
     } else if (transport == 'xhttp') {
-      throw Exception('XHTTP requires the sing-box-lx core.');
+      throw Exception(
+        'XHTTP requires a compatible sing-box core.',
+      );
     } else {
-      throw Exception('Unsupported transport: $transport');
+      throw Exception(
+        'Unsupported transport: $transport',
+      );
     }
 
-    final flow = (config['flow'] ?? '').toString().trim();
+    final flow = _configString(config, ['flow']);
 
     if (protocol == 'vless' && flow.isNotEmpty) {
       outbound['flow'] = flow;
     }
 
-    if (config['mux'] == true) {
+    if (_configBool(config['mux'])) {
       outbound['multiplex'] = {'enabled': true};
     }
 
@@ -563,9 +694,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _deviceId = await _getDeviceId();
       }
 
-      // The panel must verify activation on the server before
-      // returning a configuration. Do not rely on optional
-      // activation fields that may not be included in this response.
       final response = await _postJson(
         '/api/client/config',
         {'device_id': _deviceId},
@@ -624,6 +752,7 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _connectionStatus = 'Connected';
         });
+
         _showMessage('PrimeNet VPN connected.');
       }
     } on SocketException {
@@ -631,6 +760,7 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _connectionStatus = 'Disconnected';
         });
+
         _showMessage('Turn ON Mobile Data.');
       }
     } catch (error) {
@@ -638,6 +768,7 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _connectionStatus = 'Disconnected';
         });
+
         _showMessage(
           error.toString().replaceFirst('Exception: ', ''),
         );
@@ -726,7 +857,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _showMessage('Unable to open WhatsApp.');
       }
     } catch (_) {
-      if (mounted) _showMessage('Unable to open WhatsApp.');
+      if (mounted) {
+        _showMessage('Unable to open WhatsApp.');
+      }
     }
   }
 
