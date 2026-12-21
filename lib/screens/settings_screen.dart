@@ -30,9 +30,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String trialEndpoint =
       '/api/client/trial/activate';
 
+  // Correct GitHub repository.
   static const String latestReleaseApi =
       'https://api.github.com/repos/'
-      'nelisekaowetho11-cmyk/PrimeNet-VPN/releases/latest';
+      'nelisekaowetho11-cmyk/Hemlock_Protocol/releases/latest';
 
   String installedVersion = '1.0.0';
   String installedBuildNumber = '0';
@@ -471,15 +472,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return 0;
   }
 
+  // Supports tags such as v1.0.106 and v1.0.106-106.
+  // For v1.0.106, the third version component is the build number.
   int? _buildFromTag(String tag) {
     final match = RegExp(
-      r'^v?\d+\.\d+\.\d+-(\d+)$',
+      r'^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+))?$',
       caseSensitive: false,
     ).firstMatch(tag.trim());
 
     if (match == null) return null;
 
-    return int.tryParse(match.group(1)!);
+    return int.tryParse(match.group(4) ?? match.group(3)!);
   }
 
   Future<void> _checkUpdates() async {
@@ -584,7 +587,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
 
       final version = versionMatch.group(1)!;
-
       final buildNumber = _buildFromTag(tag);
 
       if (buildNumber == null) {
