@@ -20,8 +20,7 @@ class UsageScreen extends StatefulWidget {
 }
 
 class _UsageScreenState extends State<UsageScreen> {
-  static const String baseUrl =
-      'https://primenet-vpn.onrender.com';
+  static const String baseUrl = 'https://primenet-vpn.onrender.com';
 
   Map<String, dynamic>? account;
   bool loading = true;
@@ -40,27 +39,28 @@ class _UsageScreenState extends State<UsageScreen> {
     Map<String, dynamic> body,
   ) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 20);
 
     try {
       final request = await client
           .postUrl(Uri.parse('$baseUrl$path'))
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 25));
 
       request.headers.contentType = ContentType.json;
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/json',
       );
+
       request.write(jsonEncode(body));
 
       final response = await request.close()
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 25));
 
       final responseText = await utf8.decoder
           .bind(response)
           .join()
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 25));
 
       dynamic decoded;
 
@@ -80,8 +80,8 @@ class _UsageScreenState extends State<UsageScreen> {
           response.statusCode >= 300 ||
           result['success'] == false) {
         throw Exception(
-          result['message'] ??
-              result['error'] ??
+          result['message']?.toString() ??
+              result['error']?.toString() ??
               'Request failed (${response.statusCode}).',
         );
       }
@@ -90,6 +90,55 @@ class _UsageScreenState extends State<UsageScreen> {
     } finally {
       client.close(force: true);
     }
+  }
+
+  Map<String, dynamic>? extractAccount(Map<String, dynamic> result) {
+    final possibleAccount = [
+      result['account'],
+      result['data'] is Map
+          ? result['data']['account']
+          : null,
+      result['data'],
+      result['user'],
+      result['client'],
+    ];
+
+    for (final item in possibleAccount) {
+      if (item is Map) {
+        final map = Map<String, dynamic>.from(item);
+
+        if (map.containsKey('visible_name') ||
+            map.containsKey('username') ||
+            map.containsKey('traffic_used_bytes') ||
+            map.containsKey('quota_bytes') ||
+            map.containsKey('expires') ||
+            map.containsKey('device_id')) {
+          return map;
+        }
+      }
+    }
+
+    if (result.containsKey('traffic_used_bytes') ||
+        result.containsKey('quota_bytes') ||
+        result.containsKey('expires')) {
+      return result;
+    }
+
+    return null;
+  }
+
+  dynamic accountValue(List<String> keys) {
+    if (account == null) return null;
+
+    for (final key in keys) {
+      final value = account![key];
+
+      if (value != null && value.toString().isNotEmpty) {
+        return value;
+      }
+    }
+
+    return null;
   }
 
   Future<void> refreshUsage({bool showLoader = true}) async {
@@ -117,10 +166,14 @@ class _UsageScreenState extends State<UsageScreen> {
         {'device_id': id},
       );
 
-      final rawAccount = result['account'];
-      final accountData = rawAccount is Map
-          ? Map<String, dynamic>.from(rawAccount)
-          : result;
+      final accountData = extractAccount(result);
+
+      if (accountData == null) {
+        throw Exception(
+          result['message']?.toString() ??
+              'Your device is not activated or account information is unavailable.',
+        );
+      }
 
       if (!mounted) return;
 
@@ -160,6 +213,7 @@ class _UsageScreenState extends State<UsageScreen> {
     }
 
     if (!mounted) return;
+
     setState(() => activating = true);
 
     try {
@@ -217,7 +271,31 @@ class _UsageScreenState extends State<UsageScreen> {
 
   int _bytes(dynamic value) {
     if (value is num) return value.toInt();
-    return int.tryParse(value?.toString() ?? '') ?? 0;
+
+    if (value == null) return 0;
+
+    final text = value.toString().trim().toUpperCase();
+
+    final match = RegExp(
+      r'^([\d.]+)\s*(B|KB|MB|GB|TB)?$',
+    ).firstMatch(text);
+
+    if (match != null) {
+      final amount = double.tryParse(match.group(1)!) ?? 0;
+      final unit = match.group(2) ?? 'B';
+
+      const multipliers = {
+        'B': 1,
+        'KB': 1024,
+        'MB': 1024 * 1024,
+        'GB': 1024 * 1024 * 1024,
+        'TB': 1024 * 1024 * 1024 * 1024,
+      };
+
+      return (amount * multipliers[unit]!).round();
+    }
+
+    return int.tryParse(text) ?? 0;
   }
 
   String formatBytes(dynamic value) {
@@ -242,7 +320,18 @@ class _UsageScreenState extends State<UsageScreen> {
       return 'Not set';
     }
 
-    final date = DateTime.tryParse(value.toString());
+    DateTime? date;
+
+    if (value is num) {
+      final number = value.toInt();
+      date = DateTime.fromMillisecondsSinceEpoch(
+        number > 9999999999 ? number : number * 1000,
+        isUtc: true,
+      );
+    } else {
+      date = DateTime.tryParse(value.toString());
+    }
+
     if (date == null) return 'Not set';
 
     final local = date.toLocal();
@@ -565,8 +654,30 @@ class _UsageScreenState extends State<UsageScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final used = _bytes(account?['traffic_used_bytes']);
-    final quota = _bytes(account?['quota_bytes']);
+    final used = _bytes(accountValue([
+      'traffic_used_bytes',
+      'used_bytes',
+      'upload_download_bytes',
+      'total_used',
+      'traffic_used',
+    ]));
+
+    final quota = _bytes(accountValue([
+      'quota_bytes',
+      'traffic_limit_bytes',
+      'limit_bytes',
+      'total_quota',
+      'traffic_limit',
+    ]));
+
+    final expiry = accountValue([
+      'expires',
+      'expiry',
+      'expiry_date',
+      'expire_at',
+      'expires_at',
+    ]);
+
     final hasAccount = account != null;
 
     return Scaffold(
@@ -661,17 +772,12 @@ class _UsageScreenState extends State<UsageScreen> {
                     children: [
                       _expiryItem(
                         'Expiry date',
-                        hasAccount
-                            ? formatExpiry(account?['expires'])
-                            : '—',
+                        hasAccount ? formatExpiry(expiry) : '—',
                       ),
                       _expiryItem(
                         'Expiry Time',
                         hasAccount
-                            ? formatExpiry(
-                                account?['expires'],
-                                time: true,
-                              )
+                            ? formatExpiry(expiry, time: true)
                             : '—',
                       ),
                     ],
@@ -681,7 +787,7 @@ class _UsageScreenState extends State<UsageScreen> {
                   const SizedBox(height: 25),
                   const Center(
                     child: Text(
-                      'Created by Neliseka Mdunge',
+                      'CREATED BY - NELISEKA AND R.MUKHETHWA',
                       style: TextStyle(
                         color: usageCyan,
                         fontSize: 11,
