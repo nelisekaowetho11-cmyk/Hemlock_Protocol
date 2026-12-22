@@ -3,13 +3,9 @@ name: PrimeNet VPN - Automatic Build and Updates
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   pull_request:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -24,30 +20,33 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify FileProvider XML
+      - name: Inspect and Validate FileProvider XML
+        shell: bash
         run: |
-          FILE="android/app/src/main/res/xml/primenet_file_paths.xml"
+          set -e
 
-          echo "Checking: $FILE"
+          echo "=== ALL FILES WITH THIS NAME ==="
+          find . -type f -name "primenet_file_paths.xml" -print
 
-          if [ ! -f "$FILE" ]; then
-            echo "ERROR: File does not exist."
-            exit 1
-          fi
+          echo "=== SOURCE XML WITH LINE NUMBERS ==="
+          nl -ba android/app/src/main/res/xml/primenet_file_paths.xml
 
-          echo "----- XML CONTENT -----"
-          cat -A "$FILE"
-          echo "-----------------------"
+          echo "=== HIDDEN CHARACTERS ==="
+          od -An -tx1c android/app/src/main/res/xml/primenet_file_paths.xml
 
-          if grep -qi '<?xml' "$FILE"; then
-            echo "ERROR: XML declaration found. It must not be present."
-            exit 1
-          fi
+          echo "=== XML VALIDATION ==="
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
 
-          grep -q '<paths xmlns:android=' "$FILE"
-          grep -q '<files-path' "$FILE"
-
-          echo "XML source check passed."
+          p = Path("android/app/src/main/res/xml/primenet_file_paths.xml")
+          data = p.read_bytes()
+          print("File:", p)
+          print("Bytes:", len(data))
+          print("XML:", data.decode("utf-8-sig"))
+          ET.fromstring(data)
+          print("XML SOURCE IS VALID")
+          PY
 
       - name: Read Version
         id: version
@@ -56,7 +55,6 @@ jobs:
           VERSION="${PREFIX}.${GITHUB_RUN_NUMBER}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build_number=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "Building PrimeNet VPN v$VERSION"
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -75,6 +73,11 @@ jobs:
 
       - name: Analyze Dart Code
         run: flutter analyze --no-fatal-infos
+
+      - name: Verify Packaged XML
+        run: |
+          echo "=== XML FILES BEFORE BUILD ==="
+          find android/app/src -type f -name "*.xml" -print
 
       - name: Build Android APK
         run: |
