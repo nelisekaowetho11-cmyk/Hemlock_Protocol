@@ -38,6 +38,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const MethodChannel _updater =
       MethodChannel('primenet_vpn/updater');
 
+  static const Set<String> _allowedDownloadHosts = {
+    'github.com',
+    'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+  };
+
   String installedVersion = '1.0.0';
   String installedBuildNumber = '0';
   String _deviceId = 'Loading...';
@@ -741,6 +748,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return '${mb.toStringAsFixed(2)} MB';
   }
 
+  Uri _validateDownloadRedirects(
+    Uri originalUri,
+    HttpClientResponse response,
+  ) {
+    Uri currentUri = originalUri;
+
+    for (final redirect in response.redirects) {
+      final nextUri = currentUri.resolveUri(
+        redirect.location,
+      );
+
+      if (nextUri.scheme != 'https' ||
+          !_allowedDownloadHosts.contains(nextUri.host)) {
+        throw Exception(
+          'The download server is not trusted.',
+        );
+      }
+
+      currentUri = nextUri;
+    }
+
+    if (currentUri.scheme != 'https' ||
+        !_allowedDownloadHosts.contains(currentUri.host)) {
+      throw Exception(
+        'The download server is not trusted.',
+      );
+    }
+
+    return currentUri;
+  }
+
   Future<void> _downloadUpdate() async {
     final url = _downloadUrl;
 
@@ -773,10 +811,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 30);
 
+    File? apkFile;
+
     try {
       final request = await client
           .getUrl(uri)
           .timeout(const Duration(seconds: 40));
+
+      request.followRedirects = true;
+      request.maxRedirects = 5;
 
       request.headers.set(
         HttpHeaders.userAgentHeader,
@@ -787,20 +830,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           .close()
           .timeout(const Duration(seconds: 60));
 
-      final finalHost = response.request.uri.host;
-
-      const allowedHosts = {
-        'github.com',
-        'release-assets.githubusercontent.com',
-        'objects.githubusercontent.com',
-        'github-releases.githubusercontent.com',
-      };
-
-      if (!allowedHosts.contains(finalHost)) {
-        throw Exception(
-          'The download server is not trusted.',
-        );
-      }
+      _validateDownloadRedirects(uri, response);
 
       if (response.statusCode != 200) {
         throw Exception(
@@ -833,7 +863,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
 
-      final apkFile = File(
+      apkFile = File(
         '${updateDirectory.path}/primenet-update.apk',
       );
 
@@ -855,7 +885,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
               if (total > 0) {
                 _downloadProgress =
-                    (received / total).clamp(0.0, 1.0);
+                    (received / total).clamp(0.0, 1.0).toDouble();
               }
             });
           }
@@ -876,6 +906,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (total > 0 && received != total) {
         await apkFile.delete();
+        apkFile = null;
 
         throw Exception(
           'The APK download was incomplete. Please try again.',
