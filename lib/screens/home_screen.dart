@@ -46,7 +46,6 @@ class _HomeScreenState extends State<HomeScreen> {
   String _accountName = 'PrimeNet Customer';
   String _statusMessage = 'Checking account...';
   String _serverName = 'Loading server...';
-  String _serverAddress = '';
   String _protocol = '';
   String _expiry = 'Not available';
   String _quota = 'Not available';
@@ -182,7 +181,6 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_connected) {
             _connecting = false;
             _statusMessage = 'VPN connected';
-
             _connectionStartedAt ??= DateTime.now();
           } else if (name == 'disconnected') {
             _connecting = false;
@@ -262,7 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   double _number(dynamic value) {
     if (value is num) return value.toDouble();
-    return double.tryParse(value?.toString() ?? '') ?? 0;
+    return double.tryParse(value?.toString() ?? '') ?? 0.0;
   }
 
   String _formatSpeed(double bytes) {
@@ -293,14 +291,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _updateConnectionClock() {
     if (!mounted) return;
-
     if (!_connecting && !_connected) return;
 
     final started = _connectionStartedAt;
-
-    if (started == null) {
-      return;
-    }
+    if (started == null) return;
 
     final elapsed = DateTime.now().difference(started);
 
@@ -323,7 +317,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (nested is Map) {
         final found = _findToken(nested);
-
         if (found.isNotEmpty) return found;
       }
     }
@@ -446,9 +439,11 @@ class _HomeScreenState extends State<HomeScreen> {
       final quotaBytes = _number(data['quota_bytes']);
       final usedBytes = _number(data['traffic_used_bytes']);
 
-      final remainingBytes = quotaBytes <= 0
-          ? 0
-          : (quotaBytes - usedBytes).clamp(0, quotaBytes);
+      final double remainingBytes = quotaBytes <= 0
+          ? 0.0
+          : (quotaBytes - usedBytes)
+              .clamp(0.0, quotaBytes)
+              .toDouble();
 
       if (!mounted) return;
 
@@ -482,9 +477,6 @@ class _HomeScreenState extends State<HomeScreen> {
             (config['protocol'] ?? data['protocol'] ?? '')
                 .toString()
                 .toUpperCase();
-
-        _serverAddress =
-            (config['server'] ?? '').toString();
 
         _serverName = (config['name'] ??
                 data['server_name'] ??
@@ -1376,19 +1368,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
               ),
-
               const SizedBox(height: 48),
-
               Center(
                 child: _connectionButton(),
               ),
-
               const SizedBox(height: 23),
-
               _connectionStatus(),
-
               const SizedBox(height: 32),
-
               Row(
                 children: [
                   _serverCard(),
@@ -1396,17 +1382,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   _pingCard(),
                 ],
               ),
-
               const SizedBox(height: 17),
-
               _speedPanel(),
-
               const SizedBox(height: 22),
-
               _accountPanel(),
-
               const SizedBox(height: 18),
-
               SizedBox(
                 height: 48,
                 child: OutlinedButton.icon(
@@ -1433,9 +1413,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-
               const SizedBox(height: 28),
-
               const Center(
                 child: Text(
                   'CREATED BY - NELISEKA AND R.MUKHETHWA',
