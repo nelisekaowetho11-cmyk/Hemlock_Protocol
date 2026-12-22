@@ -23,52 +23,44 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color gold = Color(0xFFD3AB4B);
   static const Color muted = Color(0xFF8FA5C2);
   static const Color green = Color(0xFF00D99A);
-  static const Color red = Color(0xFFFF5B68);
+  static const Color orange = Color(0xFFFFA52E);
 
-  static const String panelUrl =
-      'https://primenet-vpn.onrender.com';
-
-  static const String whatsappUrl =
-      'https://wa.me/27728582891';
+  static const String panelUrl = 'https://primenet-vpn.onrender.com';
+  static const String whatsappUrl = 'https://wa.me/27728582891';
 
   Timer? _refreshTimer;
+  Timer? _clockTimer;
+  StreamSubscription<SingBoxConnectionStats>? _statsSubscription;
 
   bool _loading = true;
   bool _connecting = false;
   bool _connected = false;
   bool _hasUnreadMessage = false;
 
+  DateTime? _connectionStartedAt;
+  Duration _connectionDuration = Duration.zero;
+
   String _deviceId = '';
   String _token = '';
 
   String _accountName = 'PrimeNet Customer';
-  String _accountStatus = 'Checking account...';
-  String _statusMessage = 'Connecting to PrimeNet panel...';
-
-  String _serverName = 'No configuration loaded';
-  String _serverAddress = 'Not available';
-  String _protocol = 'Not available';
-
+  String _statusMessage = 'Checking account...';
+  String _serverName = 'No server selected';
+  String _serverAddress = '';
+  String _protocol = '';
   String _expiry = 'Not available';
   String _quota = 'Not available';
   String _used = 'Not available';
   String _remaining = 'Not available';
-
   String _customMessage = '';
 
-  int _quotaBytes = 0;
-  int _usedBytes = 0;
+  String _download = '0 B/s';
+  String _upload = '0 B/s';
+  String _ping = '-- ms';
 
-  Map<String, dynamic> _config = {};
-  Map<String, dynamic> _account = {};
-
-  bool get _accountCanConnect {
-    final status = _accountStatus.toLowerCase().trim();
-
-    return status == 'active' ||
-        status == 'success' ||
-        status == 'connected';
-  }
+  Map<String, dynamic> _profile = {};
+  Map<String, dynamic> _serverConfig = {};
+  List<dynamic> _servers = [];
 
   @override
   void initState() {
@@ -80,12 +72,44 @@ class _HomeScreenState extends State<HomeScreen> {
       const Duration(seconds: 30),
       (_) => _refreshSession(silent: true),
     );
+
+    _clockTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _updateClock(),
+    );
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _clockTimer?.cancel();
+    _statsSubscription?.cancel();
     super.dispose();
+  }
+
+  void _updateClock() {
+    if (!mounted || (!_connecting && !_connected)) return;
+
+    if (_connectionStartedAt != null) {
+      setState(() {
+        _connectionDuration =
+            DateTime.now().difference(_connectionStartedAt!);
+      });
+    }
+  }
+
+  String get _timerText {
+    final hours = _connectionDuration.inHours
+        .toString()
+        .padLeft(2, '0');
+    final minutes = (_connectionDuration.inMinutes % 60)
+        .toString()
+        .padLeft(2, '0');
+    final seconds = (_connectionDuration.inSeconds % 60)
+        .toString()
+        .padLeft(2, '0');
+
+    return '$hours:$minutes:$seconds';
   }
 
   void _message(String message) {
@@ -116,26 +140,24 @@ class _HomeScreenState extends State<HomeScreen> {
       _deviceId =
           prefs.getString('primenet_device_id') ?? '';
 
+      if (_deviceId.isEmpty) {
+        throw Exception(
+          'Device ID is missing. Open Settings first.',
+        );
+      }
+
       _token =
           prefs.getString('primenet_session_token') ??
           prefs.getString('primenet_token') ??
           '';
 
-      if (_deviceId.isEmpty) {
-        throw Exception(
-          'Device ID is missing. Open Settings and activate your account.',
-        );
-      }
-
       if (_token.isEmpty) {
-        final savedActivation =
+        final saved =
             prefs.getString('primenet_trial_activation');
 
-        if (savedActivation != null &&
-            savedActivation.isNotEmpty) {
+        if (saved != null && saved.isNotEmpty) {
           try {
-            final decoded = jsonDecode(savedActivation);
-
+            final decoded = jsonDecode(saved);
             if (decoded is Map) {
               _token = _findToken(decoded);
             }
@@ -143,29 +165,9 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
 
-      // Recover a missing session token using the panel config endpoint.
       if (_token.isEmpty) {
-        final activation = await _request(
-          '/api/client/config',
-          method: 'POST',
-          body: {
-            'device_id': _deviceId,
-          },
-          includeAuthorization: false,
-        );
-
-        _token = _findToken(activation);
-
-        if (_token.isEmpty) {
-          throw Exception(
-            'The panel did not provide a session token. '
-            'Please activate your account again in Settings.',
-          );
-        }
-
-        await prefs.setString(
-          'primenet_session_token',
-          _token,
+        throw Exception(
+          'No panel session token found. Activate your account in Settings.',
         );
       }
 
@@ -175,16 +177,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _loading = false;
-        _accountStatus = 'Unavailable';
         _statusMessage = _cleanError(error);
       });
     }
   }
 
   String _findToken(Map<dynamic, dynamic> data) {
-    final direct = data['session_token'] ??
+    final direct = data['token'] ??
         data['access_token'] ??
-        data['token'];
+        data['session_token'];
 
     if (direct != null && direct.toString().isNotEmpty) {
       return direct.toString();
@@ -195,7 +196,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (nested is Map) {
         final found = _findToken(nested);
-
         if (found.isNotEmpty) return found;
       }
     }
@@ -207,7 +207,6 @@ class _HomeScreenState extends State<HomeScreen> {
     String path, {
     String method = 'GET',
     Map<String, dynamic>? body,
-    bool includeAuthorization = true,
   }) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
@@ -216,36 +215,25 @@ class _HomeScreenState extends State<HomeScreen> {
       final uri = Uri.parse('$panelUrl$path');
 
       final request = method == 'POST'
-          ? await client.postUrl(uri).timeout(
-                const Duration(seconds: 25),
-              )
-          : await client.getUrl(uri).timeout(
-                const Duration(seconds: 25),
-              );
+          ? await client.postUrl(uri)
+          : await client.getUrl(uri);
 
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/json',
       );
 
-      request.headers.set(
-        'X-Device-Id',
-        _deviceId,
-      );
-
+      request.headers.set('X-Device-Id', _deviceId);
       request.headers.set(
         'X-Device-Name',
-        Platform.isAndroid
-            ? 'Android device'
-            : 'Mobile device',
+        'Android device',
       );
-
       request.headers.set(
         'X-Device-Platform',
         Platform.operatingSystem,
       );
 
-      if (includeAuthorization && _token.isNotEmpty) {
+      if (_token.isNotEmpty) {
         request.headers.set(
           HttpHeaders.authorizationHeader,
           'Bearer $_token',
@@ -258,26 +246,26 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final response = await request.close().timeout(
-            const Duration(seconds: 25),
-          );
+        const Duration(seconds: 25),
+      );
 
       final responseBody = await response
           .transform(utf8.decoder)
           .join()
           .timeout(const Duration(seconds: 25));
 
-      Map<String, dynamic> data = {};
+      Map<String, dynamic> data;
 
       try {
         final decoded = jsonDecode(responseBody);
 
-        if (decoded is Map) {
-          data = Map<String, dynamic>.from(decoded);
+        if (decoded is! Map) {
+          throw Exception();
         }
+
+        data = Map<String, dynamic>.from(decoded);
       } catch (_) {
-        throw Exception(
-          'The PrimeNet panel returned an invalid response.',
-        );
+        throw Exception('The panel returned an invalid response.');
       }
 
       if (response.statusCode < 200 ||
@@ -290,114 +278,121 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      if (data['success'] == false) {
-        throw Exception(
-          (data['message'] ??
-                  data['error'] ??
-                  'The panel rejected the request.')
-              .toString(),
-        );
-      }
-
       return data;
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<void> _refreshSession({
-    bool silent = false,
-  }) async {
+  Future<void> _refreshSession({bool silent = false}) async {
     if (_deviceId.isEmpty || _token.isEmpty) return;
 
     try {
-      final data = await _request(
-        '/api/client/session',
-      );
+      final data = await _request('/api/client/session');
 
-      final returnedConfig = data['config'];
+      // Supports both the flat panel response and the older
+      // profile + servers response.
+      final rawProfile = data['profile'];
 
-      if (returnedConfig is! Map) {
+      final profile = rawProfile is Map
+          ? Map<String, dynamic>.from(rawProfile)
+          : <String, dynamic>{};
+
+      final rawConfig = data['config'];
+      final config = rawConfig is Map
+          ? Map<String, dynamic>.from(rawConfig)
+          : <String, dynamic>{};
+
+      final rawServers = data['servers'];
+      final servers = rawServers is List
+          ? rawServers
+          : <dynamic>[];
+
+      if (profile.isEmpty) {
+        profile['name'] =
+            data['account_name'] ?? 'PrimeNet Customer';
+
+        profile['status'] = data['status'];
+        profile['expires'] = data['expires'];
+        profile['can_connect'] =
+            data['can_connect'] ??
+            data['status']?.toString().toLowerCase() == 'active';
+
+        profile['custom_message'] =
+            data['custom_message'];
+
+        profile['quota_bytes'] = data['quota_bytes'];
+        profile['traffic_used_bytes'] =
+            data['traffic_used_bytes'];
+      }
+
+      if (config.isEmpty && servers.isEmpty) {
         throw Exception(
-          'The panel did not return a valid VPN configuration.',
+          'The panel did not return a VPN configuration.',
         );
       }
 
-      final config =
-          Map<String, dynamic>.from(returnedConfig);
+      if (!mounted) return;
 
-      final status =
-          (data['status'] ?? 'Unknown').toString();
+      final canConnect =
+          profile['can_connect'] == true ||
+          data['can_connect'] == true;
 
       final quotaBytes =
-          _toInt(data['quota_bytes']);
+          _number(data['quota_bytes'] ?? profile['quota_bytes']);
 
-      final usedBytes =
-          _toInt(data['traffic_used_bytes']);
+      final usedBytes = _number(
+        data['traffic_used_bytes'] ??
+            profile['traffic_used_bytes'],
+      );
 
-      final unlimited = quotaBytes <= 0;
+      final unlimited =
+          data['unlimited'] == true ||
+          profile['unlimited'] == true ||
+          quotaBytes <= 0;
 
       final remainingBytes = unlimited
           ? 0
           : (quotaBytes - usedBytes).clamp(0, quotaBytes);
 
-      final protocol = (
-        config['protocol'] ??
-        data['protocol'] ??
-        'Unknown'
-      ).toString().toUpperCase();
+      Map<String, dynamic> selectedServer = {};
 
-      final server = (
-        config['server'] ??
-        config['address'] ??
-        ''
-      ).toString();
+      if (servers.isNotEmpty && servers.first is Map) {
+        selectedServer =
+            Map<String, dynamic>.from(servers.first as Map);
+      }
 
-      final port = (
-        config['port'] ??
-        ''
-      ).toString();
-
-      final serverAddress = server.isEmpty
-          ? 'Not available'
-          : port.isEmpty
-              ? server
-              : '$server:$port';
-
-      final name = (
-        config['name'] ??
-        config['tag'] ??
-        protocol
-      ).toString();
-
-      final prefs = await SharedPreferences.getInstance();
-
-      final wasRead =
-          prefs.getBool('primenet_message_read') ?? false;
+      if (config.isNotEmpty) {
+        selectedServer = config;
+      }
 
       final customMessage =
-          (data['custom_message'] ?? '').toString();
+          (data['custom_message'] ??
+                  profile['custom_message'] ??
+                  '')
+              .toString();
 
-      if (!mounted) return;
+      final prefs = await SharedPreferences.getInstance();
+      final messageRead =
+          prefs.getBool('primenet_message_read') ?? false;
 
       setState(() {
-        _account = data;
-        _config = config;
+        _profile = profile;
+        _serverConfig = selectedServer;
+        _servers = servers;
 
         _accountName = (
+          profile['name'] ??
+          profile['username'] ??
           data['account_name'] ??
           'PrimeNet Customer'
         ).toString();
 
-        _accountStatus = status;
-
         _expiry = (
           data['expires'] ??
+          profile['expires'] ??
           'Not available'
         ).toString();
-
-        _quotaBytes = quotaBytes;
-        _usedBytes = usedBytes;
 
         _quota = unlimited
             ? 'Unlimited'
@@ -407,24 +402,40 @@ class _HomeScreenState extends State<HomeScreen> {
 
         _remaining = unlimited
             ? 'Unlimited'
-            : _formatBytes(remainingBytes);
+            : _formatBytes(remainingBytes.toDouble());
 
         _customMessage = customMessage;
-
         _hasUnreadMessage =
-            customMessage.isNotEmpty && !wasRead;
+            customMessage.isNotEmpty && !messageRead;
 
-        _protocol = protocol;
-        _serverName = name;
-        _serverAddress = serverAddress;
+        _serverName = (
+          selectedServer['name'] ??
+          selectedServer['tag'] ??
+          selectedServer['server'] ??
+          'PrimeNet Server'
+        ).toString();
+
+        _serverAddress =
+            (selectedServer['server'] ??
+                    selectedServer['address'] ??
+                    '')
+                .toString();
+
+        _protocol = (
+          selectedServer['protocol'] ??
+          data['protocol'] ??
+          ''
+        ).toString().toUpperCase();
+
+        _statusMessage = canConnect
+            ? 'Your account is ready'
+            : (
+                data['blocked_reason'] ??
+                profile['note'] ??
+                'Your account is not allowed to connect.'
+              ).toString();
 
         _loading = false;
-
-        if (_accountCanConnect) {
-          _statusMessage = 'Your account is ready';
-        } else {
-          _statusMessage = status;
-        }
       });
     } catch (error) {
       if (!mounted) return;
@@ -438,39 +449,44 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  int _toInt(dynamic value) {
-    if (value is int) return value;
-
-    if (value is num) return value.toInt();
-
-    return int.tryParse(value?.toString() ?? '') ?? 0;
+  double _number(dynamic value) {
+    if (value == null) return 0;
+    return double.tryParse(value.toString()) ?? 0;
   }
 
-  String _formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
+  String _formatBytes(double value) {
+    if (value < 0) value = 0;
 
-    const units = [
-      'B',
-      'KB',
-      'MB',
-      'GB',
-      'TB',
-    ];
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var amount = value;
+    var index = 0;
 
-    double value = bytes.toDouble();
-    int index = 0;
-
-    while (value >= 1024 && index < units.length - 1) {
-      value /= 1024;
+    while (amount >= 1024 && index < units.length - 1) {
+      amount /= 1024;
       index++;
     }
 
-    return '${value.toStringAsFixed(2)} ${units[index]}';
+    return '${amount.toStringAsFixed(2)} ${units[index]}';
+  }
+
+  String _formatSpeed(int bytes) {
+    if (bytes <= 0) return '0 B/s';
+
+    if (bytes < 1024) return '$bytes B/s';
+
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+    }
+
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB/s';
+    }
+
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB/s';
   }
 
   String _decodeBase64(String value) {
-    var input = value
-        .trim()
+    var input = value.trim()
         .replaceAll('-', '+')
         .replaceAll('_', '/');
 
@@ -483,14 +499,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Map<String, dynamic> _decodeVmess(String link) {
     final encoded = link.substring('vmess://'.length);
-
-    dynamic decoded;
-
-    try {
-      decoded = jsonDecode(_decodeBase64(encoded));
-    } catch (_) {
-      throw Exception('Invalid VMess configuration.');
-    }
+    final decoded = jsonDecode(_decodeBase64(encoded));
 
     if (decoded is! Map) {
       throw Exception('Invalid VMess configuration.');
@@ -501,7 +510,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return {
       'protocol': 'VMESS',
       'server': data['add'] ?? '',
-      'port': _toInt(data['port']),
+      'port': int.tryParse('${data['port']}') ?? 443,
       'secret': data['id'] ?? '',
       'method': data['scy'] ?? 'auto',
       'transport': data['net'] ?? 'tcp',
@@ -532,12 +541,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final uri = Uri.parse(value);
       final query = uri.queryParameters;
 
-      final protocol = value.startsWith('vless://')
-          ? 'VLESS'
-          : 'TROJAN';
-
       return {
-        'protocol': protocol,
+        'protocol': value.startsWith('vless://')
+            ? 'VLESS'
+            : 'TROJAN',
         'server': uri.host,
         'port': uri.port,
         'secret': Uri.decodeComponent(uri.userInfo),
@@ -567,12 +574,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Map<String, dynamic> _decodeShadowsocks(String link) {
     final uri = Uri.parse(link);
-
-    String userInfo = uri.userInfo;
+    var userInfo = uri.userInfo;
 
     if (userInfo.isEmpty) {
-      final raw = link
-          .substring(5)
+      final raw = link.substring(5)
           .split('#')
           .first
           .split('?')
@@ -582,22 +587,16 @@ class _HomeScreenState extends State<HomeScreen> {
       final at = decoded.lastIndexOf('@');
 
       if (at < 0) {
-        throw Exception(
-          'Invalid Shadowsocks configuration.',
-        );
+        throw Exception('Invalid Shadowsocks configuration.');
       }
 
       userInfo = decoded.substring(0, at);
-
       final address = decoded.substring(at + 1);
       final addressUri = Uri.parse('ss://$address');
-
       final credentials = userInfo.split(':');
 
       if (credentials.length < 2) {
-        throw Exception(
-          'Invalid Shadowsocks credentials.',
-        );
+        throw Exception('Invalid Shadowsocks credentials.');
       }
 
       return {
@@ -616,9 +615,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final credentials = _decodeBase64(userInfo).split(':');
 
     if (credentials.length < 2) {
-      throw Exception(
-        'Invalid Shadowsocks credentials.',
-      );
+      throw Exception('Invalid Shadowsocks credentials.');
     }
 
     return {
@@ -634,106 +631,38 @@ class _HomeScreenState extends State<HomeScreen> {
     };
   }
 
-  Map<String, dynamic> _normalizeConfig(
-    Map<String, dynamic> source,
-  ) {
-    // The panel normally returns the decoded configuration map.
-    // This also accepts a configuration link if one is returned.
-    final link = (
-      source['link'] ??
-      source['config_link'] ??
-      ''
-    ).toString();
-
-    if (link.isNotEmpty) {
-      return _decodeLink(link);
-    }
-
-    final nested = source['config'];
-
-    if (nested is Map) {
-      return _normalizeConfig(
-        Map<String, dynamic>.from(nested),
-      );
-    }
-
-    final result = Map<String, dynamic>.from(source);
-
-    result['protocol'] =
-        (result['protocol'] ?? '').toString().toUpperCase();
-
-    result['server'] =
-        (result['server'] ?? result['address'] ?? '').toString();
-
-    result['port'] = _toInt(result['port']);
-
-    result['secret'] =
-        (result['secret'] ?? result['uuid'] ?? '').toString();
-
-    result['transport'] =
-        (result['transport'] ?? 'tcp').toString().toLowerCase();
-
-    result['security'] =
-        (result['security'] ?? 'none').toString().toLowerCase();
-
-    result['sni'] = (result['sni'] ?? '').toString();
-    result['path'] = (result['path'] ?? '/').toString();
-    result['host'] = (result['host'] ?? '').toString();
-    result['flow'] = (result['flow'] ?? '').toString();
-
-    result['public_key'] =
-        (result['public_key'] ?? '').toString();
-
-    result['short_id'] =
-        (result['short_id'] ?? '').toString();
-
-    result['fingerprint'] =
-        (result['fingerprint'] ?? '').toString();
-
-    result['alpn'] =
-        (result['alpn'] ?? '').toString();
-
-    result['service_name'] =
-        (result['service_name'] ?? '').toString();
-
-    result['method'] =
-        (result['method'] ?? '').toString();
-
-    return result;
-  }
-
   Map<String, dynamic> _buildOutbound(
-    Map<String, dynamic> source,
+    Map<String, dynamic> config,
   ) {
-    final config = _normalizeConfig(source);
-
     final protocol =
         (config['protocol'] ?? '').toString().toUpperCase();
 
-    final server =
-        (config['server'] ?? '').toString().trim();
+    final server = (
+      config['server'] ??
+      config['address'] ??
+      ''
+    ).toString();
 
-    final port = _toInt(config['port']);
+    final port = int.tryParse('${config['port']}') ?? 0;
 
-    final secret =
-        (config['secret'] ?? '').toString().trim();
+    final secret = (
+      config['secret'] ??
+      config['uuid'] ??
+      config['password'] ??
+      ''
+    ).toString();
 
     if (server.isEmpty || port <= 0 || port > 65535) {
-      throw Exception(
-        'The panel server address or port is invalid.',
-      );
+      throw Exception('The server address or port is invalid.');
     }
 
     if (secret.isEmpty) {
-      throw Exception(
-        'The panel configuration is missing its credentials.',
-      );
+      throw Exception('The server credentials are missing.');
     }
 
     if (config['proxy'] == true) {
       throw Exception(
-        'This configuration requires proxy support. '
-        'The current Home Screen cannot safely apply its proxy settings.',
+        'This configuration requires proxy details that were not provided.',
       );
     }
 
@@ -748,10 +677,7 @@ class _HomeScreenState extends State<HomeScreen> {
       outbound['uuid'] = secret;
 
       final flow = (config['flow'] ?? '').toString();
-
-      if (flow.isNotEmpty) {
-        outbound['flow'] = flow;
-      }
+      if (flow.isNotEmpty) outbound['flow'] = flow;
     } else if (protocol == 'TROJAN') {
       outbound['type'] = 'trojan';
       outbound['password'] = secret;
@@ -767,9 +693,7 @@ class _HomeScreenState extends State<HomeScreen> {
           (config['method'] ?? 'aes-128-gcm').toString();
       outbound['password'] = secret;
     } else {
-      throw Exception(
-        'Unsupported protocol: $protocol',
-      );
+      throw Exception('Unsupported protocol: $protocol');
     }
 
     final security =
@@ -779,9 +703,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final sni = (config['sni'] ?? '').toString();
 
       if (sni.isEmpty) {
-        throw Exception(
-          'The TLS server name is missing from the panel configuration.',
-        );
+        throw Exception('The TLS server name is missing.');
       }
 
       final tls = <String, dynamic>{
@@ -814,16 +736,13 @@ class _HomeScreenState extends State<HomeScreen> {
             (config['public_key'] ?? '').toString();
 
         if (publicKey.isEmpty) {
-          throw Exception(
-            'The Reality public key is missing.',
-          );
+          throw Exception('Reality public key is missing.');
         }
 
         tls['reality'] = {
           'enabled': true,
           'public_key': publicKey,
-          'short_id':
-              (config['short_id'] ?? '').toString(),
+          'short_id': (config['short_id'] ?? '').toString(),
         };
       }
 
@@ -839,7 +758,7 @@ class _HomeScreenState extends State<HomeScreen> {
         'path': (config['path'] ?? '/').toString(),
         if ((config['host'] ?? '').toString().isNotEmpty)
           'headers': {
-            'Host': (config['host'] ?? '').toString(),
+            'Host': config['host'].toString(),
           },
       };
     } else if (transport == 'grpc') {
@@ -847,9 +766,7 @@ class _HomeScreenState extends State<HomeScreen> {
           (config['service_name'] ?? '').toString();
 
       if (serviceName.isEmpty) {
-        throw Exception(
-          'The gRPC service name is missing.',
-        );
+        throw Exception('The gRPC service name is missing.');
       }
 
       outbound['transport'] = {
@@ -861,16 +778,14 @@ class _HomeScreenState extends State<HomeScreen> {
         'type': 'httpupgrade',
         'path': (config['path'] ?? '/').toString(),
         if ((config['host'] ?? '').toString().isNotEmpty)
-          'host': (config['host'] ?? '').toString(),
+          'host': config['host'].toString(),
       };
     } else if (transport == 'xhttp') {
       throw Exception(
-        'XHTTP is not supported by this Home Screen configuration.',
+        'XHTTP is not supported by this app configuration.',
       );
     } else if (transport != 'tcp' && transport.isNotEmpty) {
-      throw Exception(
-        'Unsupported transport: $transport',
-      );
+      throw Exception('Unsupported transport: $transport');
     }
 
     if (config['mux'] == true &&
@@ -881,6 +796,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return outbound;
+  }
+
+  Future<void> _startStats() async {
+    await _statsSubscription?.cancel();
+
+    _statsSubscription =
+        SingBox.instance.watchConnectionStats().listen(
+      (stats) {
+        if (!mounted) return;
+
+        setState(() {
+          _download = _formatSpeed(stats.downloadSpeed);
+          _upload = _formatSpeed(stats.uploadSpeed);
+
+          if (stats.duration > Duration.zero) {
+            _connectionDuration = stats.duration;
+          }
+        });
+      },
+      onError: (_) {},
+    );
   }
 
   Future<void> _connect() async {
@@ -896,25 +832,47 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    if (!_accountCanConnect) {
+    final canConnect =
+        _profile['can_connect'] == true;
+
+    if (!canConnect) {
       _message(_statusMessage);
       return;
     }
 
-    if (_config.isEmpty) {
-      _message(
-        'Your panel account has no VPN configuration.',
-      );
+    if (_serverConfig.isEmpty) {
+      _message('Your panel account has no available server.');
       return;
     }
 
     setState(() {
       _connecting = true;
-      _statusMessage = 'Preparing panel configuration...';
+      _connectionStartedAt = DateTime.now();
+      _connectionDuration = Duration.zero;
+      _download = '0 B/s';
+      _upload = '0 B/s';
+      _ping = '-- ms';
+      _statusMessage = 'Preparing server configuration...';
     });
 
     try {
-      final outbound = _buildOutbound(_config);
+      Map<String, dynamic> parsed;
+
+      final link = (
+        _serverConfig['link'] ??
+        _serverConfig['config_link'] ??
+        ''
+      ).toString();
+
+      if (link.isNotEmpty) {
+        parsed = _decodeLink(link);
+      } else {
+        // The fixed panel endpoint returns the normalized
+        // configuration as a JSON object.
+        parsed = Map<String, dynamic>.from(_serverConfig);
+      }
+
+      final outbound = _buildOutbound(parsed);
 
       final configuration = jsonEncode({
         'log': {
@@ -966,15 +924,7 @@ class _HomeScreenState extends State<HomeScreen> {
         },
       });
 
-      final valid = await SingBox.instance.validateConfig(
-        configuration,
-      );
-
-      if (valid == false) {
-        throw Exception(
-          'The VPN configuration failed validation.',
-        );
-      }
+      await SingBox.instance.checkConfig(configuration);
 
       await SingBox.instance.connect(
         configuration,
@@ -983,23 +933,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (!mounted) return;
 
-      final connected = SingBox.instance.isConnected;
+      await _startStats();
 
       setState(() {
-        _connected = connected;
+        _connected = SingBox.instance.isConnected;
         _connecting = false;
-        _statusMessage = connected
+        _statusMessage = _connected
             ? 'VPN connected'
             : 'Connection was not confirmed';
       });
 
-      if (!connected) {
-        _message(
-          'The VPN did not confirm a connection.',
-        );
+      if (!_connected) {
+        _resetConnection();
+        _message('The VPN did not confirm a connection.');
+        return;
       }
+
+      _testPing();
     } catch (error) {
       if (!mounted) return;
+
+      _resetConnection();
 
       setState(() {
         _connecting = false;
@@ -1011,15 +965,43 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _testPing() async {
+    try {
+      final result =
+          await SingBox.instance.pingOutbound('primenet');
+
+      if (!mounted) return;
+
+      setState(() {
+        _ping = '${result.latency.inMilliseconds} ms';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _ping = '-- ms');
+    }
+  }
+
+  void _resetConnection() {
+    _connectionStartedAt = null;
+    _connectionDuration = Duration.zero;
+    _download = '0 B/s';
+    _upload = '0 B/s';
+    _ping = '-- ms';
+    _statsSubscription?.cancel();
+    _statsSubscription = null;
+  }
+
   Future<void> _disconnect() async {
     try {
       await SingBox.instance.disconnect();
+      await _statsSubscription?.cancel();
 
       if (!mounted) return;
 
       setState(() {
         _connected = false;
         _connecting = false;
+        _resetConnection();
         _statusMessage = 'VPN disconnected';
       });
     } catch (error) {
@@ -1036,16 +1018,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ? 'You have no new messages.'
         : _customMessage;
 
-    setState(() {
-      _hasUnreadMessage = false;
-    });
+    setState(() => _hasUnreadMessage = false);
 
     final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setBool(
-      'primenet_message_read',
-      true,
-    );
+    await prefs.setBool('primenet_message_read', true);
 
     if (!mounted) return;
 
@@ -1084,45 +1060,242 @@ class _HomeScreenState extends State<HomeScreen> {
         mode: LaunchMode.externalApplication,
       );
 
-      if (!opened) {
-        _message('Could not open WhatsApp.');
-      }
+      if (!opened) _message('Could not open WhatsApp.');
     } catch (_) {
       _message('Could not open WhatsApp.');
     }
   }
 
-  Widget _statLine(
+  Widget _statCard(
     String label,
     String value, {
-    Color color = cyan,
+    IconData? icon,
+    Color valueColor = Colors.white,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: panel.withValues(alpha: 0.88),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: blue.withValues(alpha: 0.24),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
+          Text(
+            label,
+            style: const TextStyle(
+              color: muted,
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (icon != null) ...[
+                Icon(icon, color: cyan, size: 20),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: valueColor,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _speedPanel() {
+    return Container(
+      decoration: BoxDecoration(
+        color: panel.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(21),
+        border: Border.all(
+          color: blue.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(17, 15, 17, 13),
             child: Text(
-              label,
-              style: const TextStyle(
+              'LIVE SPEED',
+              style: TextStyle(
                 color: muted,
-                fontSize: 12,
+                fontSize: 13,
+                letterSpacing: 1,
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+          Divider(
+            height: 1,
+            color: blue.withValues(alpha: 0.2),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: _speedItem(
+                  'DOWNLOAD',
+                  _download,
+                  Icons.arrow_downward_rounded,
+                  cyan,
+                ),
               ),
+              Container(
+                width: 1,
+                height: 82,
+                color: blue.withValues(alpha: 0.2),
+              ),
+              Expanded(
+                child: _speedItem(
+                  'UPLOAD',
+                  _upload,
+                  Icons.arrow_upward_rounded,
+                  green,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _speedItem(
+    String label,
+    String value,
+    IconData icon,
+    Color color,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 13,
+        vertical: 16,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 39,
+            height: 39,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: color, size: 23),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 9,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _connectionButton() {
+    final Color activeColor = _connected
+        ? green
+        : _connecting
+            ? orange
+            : blue;
+
+    return GestureDetector(
+      onTap: _connect,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 350),
+        width: 190,
+        height: 190,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: activeColor.withValues(alpha: 0.09),
+          border: Border.all(
+            color: activeColor,
+            width: 3,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: activeColor.withValues(alpha: 0.17),
+              blurRadius: _connected ? 38 : 25,
+              spreadRadius: 3,
+            ),
+          ],
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            if (_connecting)
+              SizedBox(
+                width: 165,
+                height: 165,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: orange.withValues(alpha: 0.8),
+                ),
+              ),
+            Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text(
+                  'P',
+                  style: TextStyle(
+                    color: blue,
+                    fontSize: 90,
+                    fontWeight: FontWeight.w900,
+                    height: 1,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (_connecting || _connected)
+                  Text(
+                    _timerText,
+                    style: const TextStyle(
+                      color: green,
+                      fontSize: 19,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1142,59 +1315,71 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _informationCard({
-    required String title,
-    required List<Widget> children,
-  }) {
+  Widget _accountDetails() {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(17),
       decoration: BoxDecoration(
-        color: panel,
-        borderRadius: BorderRadius.circular(16),
+        color: panel.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(19),
         border: Border.all(
-          color: blue.withValues(alpha: 0.13),
+          color: blue.withValues(alpha: 0.2),
         ),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _sectionTitle(title),
-          ...children,
+          _detailRow('Customer', _accountName),
+          _detailRow('Account expiry', _expiry),
+          _detailRow('Traffic allowance', _quota),
+          _detailRow('Traffic used', _used),
+          _detailRow('Traffic remaining', _remaining),
         ],
       ),
     );
   }
 
-  Widget _trafficProgress() {
-    final progress = _quotaBytes <= 0
-        ? 0.0
-        : (_usedBytes / _quotaBytes).clamp(0.0, 1.0);
-
-    return Column(
-      children: [
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: LinearProgressIndicator(
-            value: _quotaBytes <= 0 ? null : progress,
-            minHeight: 6,
-            backgroundColor: navy,
-            valueColor: const AlwaysStoppedAnimation<Color>(
-              cyan,
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: muted,
+                fontSize: 12,
+              ),
             ),
           ),
-        ),
-      ],
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = _connected
+    final connectionLabel = _connected
+        ? 'CONNECTED'
+        : _connecting
+            ? 'CONNECTING...'
+            : 'DISCONNECTED';
+
+    final connectionColor = _connected
         ? green
-        : _accountCanConnect
-            ? cyan
-            : red;
+        : _connecting
+            ? orange
+            : blue;
 
     return Scaffold(
       backgroundColor: navy,
@@ -1205,118 +1390,72 @@ class _HomeScreenState extends State<HomeScreen> {
           onRefresh: () => _refreshSession(),
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(
-              20,
-              17,
-              20,
-              30,
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 15, 20, 30),
             children: [
               Row(
                 children: [
-                  const Icon(
-                    Icons.workspace_premium_rounded,
-                    color: gold,
-                    size: 30,
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      'PRIMENET VPN',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 19,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1,
-                      ),
+                  const Spacer(),
+                  const Text(
+                    'PRIME NET ',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 23,
+                      fontWeight: FontWeight.w900,
                     ),
                   ),
-                  IconButton(
-                    onPressed: _openNotifications,
-                    icon: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        const Icon(
-                          Icons.notifications_none_rounded,
-                          color: Colors.white,
-                          size: 27,
-                        ),
-                        if (_hasUnreadMessage)
-                          Positioned(
-                            right: -1,
-                            top: -1,
-                            child: Container(
-                              width: 9,
-                              height: 9,
-                              decoration: const BoxDecoration(
-                                color: gold,
-                                shape: BoxShape.circle,
+                  const Text(
+                    'VPN',
+                    style: TextStyle(
+                      color: blue,
+                      fontSize: 23,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: blue.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: IconButton(
+                      onPressed: _openNotifications,
+                      icon: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          const Icon(
+                            Icons.notifications_rounded,
+                            color: Colors.white,
+                            size: 25,
+                          ),
+                          if (_hasUnreadMessage)
+                            const Positioned(
+                              right: -2,
+                              top: -2,
+                              child: CircleAvatar(
+                                radius: 4,
+                                backgroundColor: gold,
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
 
-              const SizedBox(height: 30),
+              const SizedBox(height: 40),
 
-              Center(
-                child: GestureDetector(
-                  onTap: _connect,
-                  child: AnimatedContainer(
-                    duration: const Duration(
-                      milliseconds: 250,
-                    ),
-                    width: 174,
-                    height: 174,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: statusColor.withValues(
-                        alpha: 0.12,
-                      ),
-                      border: Border.all(
-                        color: statusColor,
-                        width: 2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: statusColor.withValues(
-                            alpha: 0.18,
-                          ),
-                          blurRadius: 30,
-                          spreadRadius: 4,
-                        ),
-                      ],
-                    ),
-                    child: Center(
-                      child: _connecting
-                          ? const CircularProgressIndicator(
-                              color: cyan,
-                              strokeWidth: 3,
-                            )
-                          : Icon(
-                              Icons.power_settings_new_rounded,
-                              color: statusColor,
-                              size: 75,
-                            ),
-                    ),
-                  ),
-                ),
-              ),
+              Center(child: _connectionButton()),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 25),
 
               Center(
                 child: Text(
-                  _connecting
-                      ? 'CONNECTING'
-                      : _connected
-                          ? 'CONNECTED'
-                          : 'TAP TO CONNECT',
+                  connectionLabel,
                   style: TextStyle(
-                    color: statusColor,
+                    color: connectionColor,
                     fontSize: 17,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 1.5,
@@ -1340,100 +1479,52 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
 
-              const SizedBox(height: 28),
+              const SizedBox(height: 29),
 
-              _informationCard(
-                title: 'ACCOUNT INFORMATION',
+              Row(
                 children: [
-                  _statLine(
-                    'Customer',
-                    _accountName,
+                  Expanded(
+                    child: _statCard(
+                      'SERVER',
+                      _serverName,
+                      icon: Icons.public_rounded,
+                    ),
                   ),
-                  _statLine(
-                    'Account status',
-                    _accountStatus,
-                    color: _accountCanConnect
-                        ? green
-                        : red,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _statCard(
+                      'PING',
+                      _ping,
+                      icon: Icons.network_ping_rounded,
+                    ),
                   ),
-                  _statLine(
-                    'Account expiry',
-                    _expiry,
-                  ),
-                  _statLine(
-                    'Traffic allowance',
-                    _quota,
-                  ),
-                  _statLine(
-                    'Traffic used',
-                    _used,
-                  ),
-                  _statLine(
-                    'Traffic remaining',
-                    _remaining,
-                  ),
-                  _trafficProgress(),
                 ],
               ),
 
               const SizedBox(height: 17),
 
-              _informationCard(
-                title: 'PANEL SERVER CONFIGURATION',
-                children: [
-                  _statLine(
-                    'Server',
-                    _serverName,
-                  ),
-                  _statLine(
-                    'Address',
-                    _serverAddress,
-                  ),
-                  _statLine(
-                    'Protocol',
-                    _protocol,
-                  ),
-                  _statLine(
-                    'Transport',
-                    (_config['transport'] ?? 'Not available')
-                        .toString()
-                        .toUpperCase(),
-                  ),
-                  _statLine(
-                    'Security',
-                    (_config['security'] ?? 'Not available')
-                        .toString()
-                        .toUpperCase(),
-                  ),
-                  _statLine(
-                    'Multiplex',
-                    _config['mux'] == true
-                        ? 'Enabled'
-                        : 'Disabled',
-                  ),
-                ],
-              ),
+              _speedPanel(),
 
-              const SizedBox(height: 22),
+              const SizedBox(height: 25),
+
+              _sectionTitle('ACCOUNT'),
+
+              _accountDetails(),
+
+              const SizedBox(height: 25),
 
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   onPressed: _contactSeller,
-                  icon: const Icon(
-                    Icons.support_agent_rounded,
-                  ),
-                  label: const Text(
-                    'CONTACT SELLER',
-                  ),
+                  icon: const Icon(Icons.support_agent_rounded),
+                  label: const Text('CONTACT SELLER'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: gold,
                     side: BorderSide(
                       color: gold.withValues(alpha: 0.55),
                     ),
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 14,
-                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(13),
                     ),
@@ -1441,15 +1532,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 28),
 
-              Center(
+              const Center(
                 child: Text(
-                  'PRIMENET VPN • SECURE CONNECTION',
+                  'CREATED BY - NELISEKA AND R.MUKHETHWA',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: muted.withValues(alpha: 0.8),
+                    color: muted,
                     fontSize: 9,
-                    letterSpacing: 1,
+                    letterSpacing: 0.6,
                   ),
                 ),
               ),
