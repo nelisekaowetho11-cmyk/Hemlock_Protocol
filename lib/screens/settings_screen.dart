@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -24,12 +25,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const Color muted = Color(0xFF8FA5C2);
   static const Color gold = Color(0xFFD3AB4B);
 
-  static const String panelUrl = 'https://primenet-vpn.onrender.com';
-  static const String trialEndpoint = '/api/client/trial/activate';
+  static const String panelUrl =
+      'https://primenet-vpn.onrender.com';
+
+  static const String trialEndpoint =
+      '/api/client/trial/activate';
 
   static const String latestReleaseApi =
       'https://api.github.com/repos/'
       'nelisekaowetho11-cmyk/Hemlock_Protocol/releases/latest';
+
+  static const MethodChannel _updater =
+      MethodChannel('primenet_vpn/updater');
 
   String installedVersion = '1.0.0';
   String installedBuildNumber = '0';
@@ -37,12 +44,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _checkingUpdates = false;
   bool _versionLoaded = false;
+  bool _downloading = false;
+
+  double _downloadProgress = 0;
+  int _downloadedBytes = 0;
+  int _totalDownloadBytes = 0;
 
   String? _latestVersion;
   String? _downloadUrl;
   int? _downloadBytes;
   int? _latestBuildNumber;
   String? _updateError;
+
+  StateSetter? _updateSheetState;
 
   bool get _hasNewerVersion {
     if (_latestVersion == null) return false;
@@ -66,9 +80,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadInstalledVersion();
   }
 
+  void _refreshUpdateSheet() {
+    if (mounted) {
+      _updateSheetState?.call(() {});
+    }
+  }
+
   Future<void> _loadInstalledVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
+
       if (!mounted) return;
 
       setState(() {
@@ -85,23 +106,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadDeviceId() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+
       String? id = prefs.getString('primenet_device_id');
 
       if (id == null || id.isEmpty) {
         final random = Random.secure();
+
         final value = List.generate(
           32,
           (_) => random.nextInt(16).toRadixString(16),
         ).join();
 
         id = 'PN-$value';
+
         await prefs.setString('primenet_device_id', id);
       }
 
-      if (mounted) setState(() => _deviceId = id!);
+      if (mounted) {
+        setState(() => _deviceId = id!);
+      }
     } catch (_) {
       if (mounted) {
-        setState(() => _deviceId = 'Unable to load Device ID');
+        setState(
+          () => _deviceId = 'Unable to load Device ID',
+        );
       }
     }
   }
@@ -144,27 +172,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    await Clipboard.setData(ClipboardData(text: _deviceId));
+    await Clipboard.setData(
+      ClipboardData(text: _deviceId),
+    );
+
     _message('Device ID copied successfully.');
   }
 
-  Future<Map<String, dynamic>> _sendTrialCode(String code) async {
+  Future<Map<String, dynamic>> _sendTrialCode(
+    String code,
+  ) async {
     if (_deviceId == 'Loading...' ||
         _deviceId.isEmpty ||
         _deviceId == 'Unable to load Device ID') {
-      throw Exception('Device ID is not ready. Please try again.');
+      throw Exception(
+        'Device ID is not ready. Please try again.',
+      );
     }
 
     final client = HttpClient();
 
     try {
-      final uri = Uri.parse('$panelUrl$trialEndpoint');
+      final uri = Uri.parse(
+        '$panelUrl$trialEndpoint',
+      );
+
       final request = await client
           .postUrl(uri)
           .timeout(const Duration(seconds: 25));
 
       request.headers.contentType = ContentType.json;
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
 
       request.write(jsonEncode({
         'trial_code': code.trim().toUpperCase(),
@@ -184,9 +226,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final decoded = jsonDecode(responseBody);
-        if (decoded is Map<String, dynamic>) data = decoded;
+
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
       } catch (_) {
-        throw Exception('The panel returned an invalid response.');
+        throw Exception(
+          'The panel returned an invalid response.',
+        );
       }
 
       if (response.statusCode < 200 ||
@@ -208,6 +255,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _showTrialDialog() {
     final controller = TextEditingController();
+
     bool isLoading = false;
     String? errorMessage;
 
@@ -219,11 +267,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             backgroundColor: card,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(23),
-              side: BorderSide(color: cyan.withValues(alpha: 0.35)),
+              side: BorderSide(
+                color: cyan.withValues(alpha: 0.35),
+              ),
             ),
             title: const Row(
               children: [
-                Icon(Icons.vpn_key_rounded, color: cyan),
+                Icon(
+                  Icons.vpn_key_rounded,
+                  color: cyan,
+                ),
                 SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -251,7 +304,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: controller,
                   enabled: !isLoading,
-                  textCapitalization: TextCapitalization.characters,
+                  textCapitalization:
+                      TextCapitalization.characters,
                   style: const TextStyle(
                     color: Colors.white,
                     letterSpacing: 1,
@@ -261,7 +315,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     hintStyle: const TextStyle(color: muted),
                     filled: true,
                     fillColor: background,
-                    prefixIcon: const Icon(Icons.key, color: cyan),
+                    prefixIcon: const Icon(
+                      Icons.key,
+                      color: cyan,
+                    ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(13),
                     ),
@@ -292,11 +349,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
                 if (isLoading) ...[
                   const SizedBox(height: 18),
-                  const CircularProgressIndicator(color: gold),
+                  const CircularProgressIndicator(
+                    color: gold,
+                  ),
                   const SizedBox(height: 10),
                   const Text(
                     'Contacting PrimeNet panel...',
-                    style: TextStyle(color: muted, fontSize: 12),
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ],
@@ -315,9 +377,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: isLoading
                     ? null
                     : () async {
-                        final code = controller.text.trim().toUpperCase();
+                        final code = controller.text
+                            .trim()
+                            .toUpperCase();
 
-                        if (code.isEmpty || !code.startsWith('PRIME-')) {
+                        if (code.isEmpty ||
+                            !code.startsWith('PRIME-')) {
                           updateDialog(() {
                             errorMessage = code.isEmpty
                                 ? 'Please enter your trial code.'
@@ -332,24 +397,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
 
                         try {
-                          final result = await _sendTrialCode(code);
+                          final result =
+                              await _sendTrialCode(code);
+
                           final prefs =
                               await SharedPreferences.getInstance();
 
-                          await prefs.setString('primenet_trial_code', code);
+                          await prefs.setString(
+                            'primenet_trial_code',
+                            code,
+                          );
+
                           await prefs.setString(
                             'primenet_trial_activation',
                             jsonEncode(result),
                           );
+
                           await prefs.setBool(
                             'primenet_trial_activated',
                             true,
                           );
 
-                          if (!mounted || !dialogContext.mounted) return;
+                          if (!mounted ||
+                              !dialogContext.mounted) {
+                            return;
+                          }
 
                           Navigator.pop(dialogContext);
-                          _message('Trial code accepted by PrimeNet panel.');
+
+                          _message(
+                            'Trial code accepted by PrimeNet panel.',
+                          );
                         } catch (error) {
                           if (!dialogContext.mounted) return;
 
@@ -423,7 +501,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (match == null) return null;
 
-    return int.tryParse(match.group(4) ?? match.group(3)!);
+    return int.tryParse(
+      match.group(4) ?? match.group(3)!,
+    );
   }
 
   Future<void> _checkUpdates() async {
@@ -440,6 +520,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 'Please restart the app and try again.';
           });
         }
+
+        _refreshUpdateSheet();
         return;
       }
     }
@@ -453,6 +535,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _latestBuildNumber = null;
     });
 
+    _refreshUpdateSheet();
+
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
 
@@ -461,12 +545,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           .getUrl(Uri.parse(latestReleaseApi))
           .timeout(const Duration(seconds: 25));
 
-      request.headers.set(HttpHeaders.userAgentHeader, 'PrimeNet-VPN');
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'PrimeNet-VPN',
+      );
+
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/vnd.github+json',
       );
-      request.headers.set('Cache-Control', 'no-cache');
+
+      request.headers.set(
+        'Cache-Control',
+        'no-cache',
+      );
 
       final response = await request
           .close()
@@ -479,84 +571,117 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (response.statusCode == 404) {
         throw Exception(
-          'No published update release was found in Hemlock_Protocol.',
+          'No published update release was found.',
         );
       }
 
-      if (response.statusCode == 403 || response.statusCode == 429) {
+      if (response.statusCode == 403 ||
+          response.statusCode == 429) {
         throw Exception(
-          'Update checking is temporarily unavailable. Try again later.',
+          'Update checking is temporarily unavailable. '
+          'Try again later.',
         );
       }
 
       if (response.statusCode != 200) {
-        throw Exception('Could not check for updates. Try again later.');
+        throw Exception(
+          'Could not check for updates. Try again later.',
+        );
       }
 
       final decoded = jsonDecode(body);
 
       if (decoded is! Map<String, dynamic>) {
-        throw Exception('The update information is invalid.');
+        throw Exception(
+          'The update information is invalid.',
+        );
       }
 
-      if (decoded['draft'] == true || decoded['prerelease'] == true) {
-        throw Exception('No stable update is available yet.');
+      if (decoded['draft'] == true ||
+          decoded['prerelease'] == true) {
+        throw Exception(
+          'No stable update is available yet.',
+        );
       }
 
       final tag = (decoded['tag_name'] ?? '').toString();
+
       final versionMatch = RegExp(
         r'^v?(\d+\.\d+\.\d+)(?:-(\d+))?$',
         caseSensitive: false,
       ).firstMatch(tag);
 
       if (versionMatch == null) {
-        throw Exception('The published version number is invalid.');
+        throw Exception(
+          'The published version number is invalid.',
+        );
       }
 
       final version = versionMatch.group(1)!;
       final buildNumber = _buildFromTag(tag);
 
       if (buildNumber == null) {
-        throw Exception('The release build number is invalid.');
+        throw Exception(
+          'The release build number is invalid.',
+        );
       }
 
       final assets = decoded['assets'];
 
       if (assets is! List || assets.isEmpty) {
-        throw Exception('The latest release has no APK attached yet.');
+        throw Exception(
+          'The latest release has no APK attached yet.',
+        );
       }
 
       final apkAssets = assets.where((item) {
         if (item is! Map<String, dynamic>) return false;
-        return (item['name'] ?? '').toString().toLowerCase().endsWith('.apk');
+
+        return (item['name'] ?? '')
+            .toString()
+            .toLowerCase()
+            .endsWith('.apk');
       }).toList();
 
       if (apkAssets.isEmpty) {
-        throw Exception('No APK was attached to the latest release.');
+        throw Exception(
+          'No APK was attached to the latest release.',
+        );
       }
 
       apkAssets.sort((a, b) {
-        final aName = (a['name'] ?? '').toString().toLowerCase();
-        final bName = (b['name'] ?? '').toString().toLowerCase();
+        final aName = (a['name'] ?? '')
+            .toString()
+            .toLowerCase();
+
+        final bName = (b['name'] ?? '')
+            .toString()
+            .toLowerCase();
 
         final aUniversal = aName.contains('universal');
         final bUniversal = bName.contains('universal');
 
         if (aUniversal && !bUniversal) return -1;
         if (!aUniversal && bUniversal) return 1;
+
         return 0;
       });
 
-      final selectedAsset = apkAssets.first as Map<String, dynamic>;
+      final selectedAsset =
+          apkAssets.first as Map<String, dynamic>;
+
       final candidateUrl =
-          (selectedAsset['browser_download_url'] ?? '').toString();
+          (selectedAsset['browser_download_url'] ?? '')
+              .toString();
 
       final uri = Uri.tryParse(candidateUrl);
 
       if (uri == null ||
           uri.scheme != 'https' ||
           uri.host != 'github.com') {
-        throw Exception('The update download link is invalid.');
+        throw Exception(
+          'The update download link is invalid.',
+        );
       }
 
       final apkSize =
@@ -574,14 +699,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         setState(() {
           _updateError =
-              'No internet connection. Check your connection and try again.';
+              'No internet connection. Check your connection '
+              'and try again.';
         });
       }
     } on HttpException {
       if (mounted) {
         setState(() {
           _updateError =
-              'The update service could not be reached. Try again later.';
+              'The update service could not be reached.';
         });
       }
     } catch (error) {
@@ -594,9 +720,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } finally {
       client.close(force: true);
+
       if (mounted) {
         setState(() => _checkingUpdates = false);
       }
+
+      _refreshUpdateSheet();
     }
   }
 
@@ -609,7 +738,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return '${(mb / 1024).toStringAsFixed(2)} GB';
     }
 
-    return '${mb.toStringAsFixed(1)} MB';
+    return '${mb.toStringAsFixed(2)} MB';
   }
 
   Future<void> _downloadUpdate() async {
@@ -620,6 +749,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
+    if (_downloading) return;
+
     final uri = Uri.tryParse(url);
 
     if (uri == null ||
@@ -629,17 +760,188 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
+    setState(() {
+      _downloading = true;
+      _downloadProgress = 0;
+      _downloadedBytes = 0;
+      _totalDownloadBytes = _downloadBytes ?? 0;
+      _updateError = null;
+    });
+
+    _refreshUpdateSheet();
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 30);
+
     try {
-      final opened = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 40));
+
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'PrimeNet-VPN',
       );
 
-      if (!opened && mounted) {
-        _message('Could not open the APK download link.');
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 60));
+
+      final finalHost = response.request.uri.host;
+
+      const allowedHosts = {
+        'github.com',
+        'release-assets.githubusercontent.com',
+        'objects.githubusercontent.com',
+        'github-releases.githubusercontent.com',
+      };
+
+      if (!allowedHosts.contains(finalHost)) {
+        throw Exception(
+          'The download server is not trusted.',
+        );
       }
-    } catch (_) {
-      if (mounted) _message('Could not start the download.');
+
+      if (response.statusCode != 200) {
+        throw Exception(
+          'APK download failed. HTTP ${response.statusCode}.',
+        );
+      }
+
+      final total = response.contentLength > 0
+          ? response.contentLength
+          : (_downloadBytes ?? 0);
+
+      if (mounted) {
+        setState(() {
+          _totalDownloadBytes = total;
+        });
+      }
+
+      _refreshUpdateSheet();
+
+      final appDirectory =
+          await getApplicationSupportDirectory();
+
+      final updateDirectory = Directory(
+        '${appDirectory.path}/updates',
+      );
+
+      if (!await updateDirectory.exists()) {
+        await updateDirectory.create(
+          recursive: true,
+        );
+      }
+
+      final apkFile = File(
+        '${updateDirectory.path}/primenet-update.apk',
+      );
+
+      if (await apkFile.exists()) {
+        await apkFile.delete();
+      }
+
+      final sink = apkFile.openWrite();
+      int received = 0;
+
+      try {
+        await for (final chunk in response) {
+          sink.add(chunk);
+          received += chunk.length;
+
+          if (mounted) {
+            setState(() {
+              _downloadedBytes = received;
+
+              if (total > 0) {
+                _downloadProgress =
+                    (received / total).clamp(0.0, 1.0);
+              }
+            });
+          }
+
+          _refreshUpdateSheet();
+        }
+
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+
+      if (received <= 0 || !await apkFile.exists()) {
+        throw Exception(
+          'The downloaded APK is empty.',
+        );
+      }
+
+      if (total > 0 && received != total) {
+        await apkFile.delete();
+
+        throw Exception(
+          'The APK download was incomplete. Please try again.',
+        );
+      }
+
+      if (mounted) {
+        setState(() {
+          _downloadProgress = 1;
+          _downloadedBytes = received;
+        });
+      }
+
+      _refreshUpdateSheet();
+
+      final result = await _updater.invokeMethod<String>(
+        'installApk',
+        {
+          'path': apkFile.path,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (result == 'permission_required') {
+        _message(
+          'Allow PrimeNet VPN to install updates, then return '
+          'and tap DOWNLOAD UPDATE again.',
+        );
+      } else if (result == 'installer_opened') {
+        _message(
+          'Android installer opened. Confirm the update to install it.',
+        );
+      } else {
+        _message('Could not open Android installer.');
+      }
+    } on SocketException {
+      if (mounted) {
+        setState(() {
+          _updateError =
+              'Download failed. Check your internet connection.';
+        });
+      }
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() {
+          _updateError =
+              error.message ?? 'Could not open Android installer.';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _updateError = error
+              .toString()
+              .replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      client.close(force: true);
+
+      if (mounted) {
+        setState(() => _downloading = false);
+      }
+
+      _refreshUpdateSheet();
     }
   }
 
@@ -651,12 +953,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: padding,
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF142A47), Color(0xFF0D1C32)],
+          colors: [
+            Color(0xFF142A47),
+            Color(0xFF0D1C32),
+          ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: cyan.withValues(alpha: 0.18)),
+        border: Border.all(
+          color: cyan.withValues(alpha: 0.18),
+        ),
         boxShadow: [
           BoxShadow(
             color: blue.withValues(alpha: 0.08),
@@ -679,7 +986,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(18),
       child: _card(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 15,
+        ),
         child: Row(
           children: [
             Container(
@@ -692,7 +1002,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   color: iconColor.withValues(alpha: 0.25),
                 ),
               ),
-              child: Icon(icon, color: iconColor, size: 24),
+              child: Icon(
+                icon,
+                color: iconColor,
+                size: 24,
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -737,7 +1051,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: card,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: cyan.withValues(alpha: 0.3)),
+          side: BorderSide(
+            color: cyan.withValues(alpha: 0.3),
+          ),
         ),
         title: const Text(
           'App theme',
@@ -745,12 +1061,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         content: const Row(
           children: [
-            Icon(Icons.dark_mode_rounded, color: cyan, size: 30),
+            Icon(
+              Icons.dark_mode_rounded,
+              color: cyan,
+              size: 30,
+            ),
             SizedBox(width: 13),
             Expanded(
               child: Text(
-                'PrimeNet uses the matching dark blue theme across the app.',
-                style: TextStyle(color: Colors.white70, height: 1.5),
+                'PrimeNet uses the matching dark blue theme '
+                'across the app.',
+                style: TextStyle(
+                  color: Colors.white70,
+                  height: 1.5,
+                ),
               ),
             ),
           ],
@@ -758,7 +1082,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('OK', style: TextStyle(color: cyan)),
+            child: const Text(
+              'OK',
+              style: TextStyle(color: cyan),
+            ),
           ),
         ],
       ),
@@ -771,11 +1098,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       isScrollControlled: true,
       backgroundColor: background,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(25),
+        ),
       ),
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (context, updateSheet) {
+            _updateSheetState = updateSheet;
+
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 20,
@@ -807,7 +1138,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 7),
                     const Text(
                       'Keep your PrimeNet VPN app up to date.',
-                      style: TextStyle(color: muted, fontSize: 13),
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 13,
+                      ),
                     ),
                     const SizedBox(height: 22),
                     _card(
@@ -829,7 +1163,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 13),
                           Expanded(
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
                               children: [
                                 const Text(
                                   'PrimeNet VPN',
@@ -842,7 +1177,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 const SizedBox(height: 5),
                                 Text(
                                   _versionLoaded
-                                      ? 'v$installedVersion • Build $installedBuildNumber • Installed'
+                                      ? 'v$installedVersion • Build '
+                                          '$installedBuildNumber • Installed'
                                       : 'Reading installed version...',
                                   style: const TextStyle(
                                     color: muted,
@@ -852,7 +1188,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ],
                             ),
                           ),
-                          const Icon(Icons.check_circle, color: cyan),
+                          const Icon(
+                            Icons.check_circle,
+                            color: cyan,
+                          ),
                         ],
                       ),
                     ),
@@ -860,7 +1199,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (_latestVersion != null)
                       _card(
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
                           children: [
                             const Text(
                               'LATEST VERSION',
@@ -906,20 +1246,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 fontSize: 12,
                               ),
                             ),
+                            if (_downloading) ...[
+                              const SizedBox(height: 18),
+                              LinearProgressIndicator(
+                                value: _downloadProgress,
+                                backgroundColor: background,
+                                color: cyan,
+                                minHeight: 7,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '${(_downloadProgress * 100).toStringAsFixed(0)}% '
+                                '• ${_formatSize(_downloadedBytes)}'
+                                '${_totalDownloadBytes > 0 ? ' / ${_formatSize(_totalDownloadBytes)}' : ''}',
+                                style: const TextStyle(
+                                  color: cyan,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                             if (_hasNewerVersion) ...[
                               const SizedBox(height: 16),
                               SizedBox(
                                 width: double.infinity,
                                 child: ElevatedButton.icon(
-                                  onPressed: _downloadUpdate,
-                                  icon: const Icon(Icons.download_rounded),
-                                  label: const Text('DOWNLOAD UPDATE'),
+                                  onPressed: _downloading
+                                      ? null
+                                      : _downloadUpdate,
+                                  icon: _downloading
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child:
+                                              CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.download_rounded,
+                                        ),
+                                  label: Text(
+                                    _downloading
+                                        ? 'DOWNLOADING...'
+                                        : 'DOWNLOAD UPDATE',
+                                  ),
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: blue,
                                     foregroundColor: Colors.white,
+                                    disabledBackgroundColor:
+                                        blue.withValues(alpha: 0.45),
                                     padding: const EdgeInsets.all(15),
                                     shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(13),
+                                      borderRadius:
+                                          BorderRadius.circular(13),
                                     ),
                                   ),
                                 ),
@@ -932,7 +1313,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       _card(
                         child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
                           children: [
                             const Icon(
                               Icons.error_outline_rounded,
@@ -957,14 +1339,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
-                        onPressed: _checkingUpdates
+                        onPressed: _checkingUpdates || _downloading
                             ? null
-                            : () async {
-                                await _checkUpdates();
-                                if (context.mounted) {
-                                  updateSheet(() {});
-                                }
-                              },
+                            : _checkUpdates,
                         icon: _checkingUpdates
                             ? const SizedBox(
                                 width: 17,
@@ -974,7 +1351,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   color: cyan,
                                 ),
                               )
-                            : const Icon(Icons.refresh_rounded),
+                            : const Icon(
+                                Icons.refresh_rounded,
+                              ),
                         label: Text(
                           _checkingUpdates
                               ? 'CHECKING...'
@@ -992,7 +1371,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 13),
                     const Text(
-                      'After downloading, open the APK and confirm installation.',
+                      'Updates download inside PrimeNet VPN. '
+                      'Android will ask you to confirm installation.',
                       style: TextStyle(
                         color: muted,
                         fontSize: 11,
@@ -1006,7 +1386,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         );
       },
-    );
+    ).whenComplete(() {
+      _updateSheetState = null;
+    });
   }
 
   @override
@@ -1015,7 +1397,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: background,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(19, 20, 19, 30),
+          padding: const EdgeInsets.fromLTRB(
+            19,
+            20,
+            19,
+            30,
+          ),
           children: [
             const Center(
               child: Icon(
@@ -1040,7 +1427,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Center(
               child: Text(
                 'Manage your PrimeNet VPN application.',
-                style: TextStyle(color: muted, fontSize: 13),
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 13,
+                ),
               ),
             ),
             const SizedBox(height: 24),
@@ -1063,7 +1453,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(width: 14),
                   const Expanded(
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment:
+                          CrossAxisAlignment.start,
                       children: [
                         Text(
                           'PrimeNet VPN',
@@ -1076,12 +1467,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         SizedBox(height: 5),
                         Text(
                           'Premium application settings',
-                          style: TextStyle(color: muted, fontSize: 11),
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: 11,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.verified_rounded, color: cyan, size: 24),
+                  const Icon(
+                    Icons.verified_rounded,
+                    color: cyan,
+                    size: 24,
+                  ),
                 ],
               ),
             ),
@@ -1122,13 +1520,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _SectionHeading('ACCOUNT ACTIVATION'),
             _card(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment:
+                    CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
                       CircleAvatar(
                         backgroundColor: Color(0xFF183653),
-                        child: Icon(Icons.vpn_key_rounded, color: cyan),
+                        child: Icon(
+                          Icons.vpn_key_rounded,
+                          color: cyan,
+                        ),
                       ),
                       SizedBox(width: 12),
                       Expanded(
@@ -1165,7 +1567,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.all(15),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(13),
+                          borderRadius:
+                              BorderRadius.circular(13),
                         ),
                       ),
                     ),
@@ -1177,7 +1580,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _SectionHeading('YOUR DEVICE'),
             _card(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment:
+                    CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
@@ -1203,7 +1607,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
                       color: background,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius:
+                          BorderRadius.circular(12),
                       border: Border.all(
                         color: blue.withValues(alpha: 0.3),
                       ),
@@ -1233,9 +1638,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
                       onPressed: _copyDeviceId,
-                      icon: const Icon(Icons.copy_rounded, size: 17),
+                      icon: const Icon(
+                        Icons.copy_rounded,
+                        size: 17,
+                      ),
                       label: const Text('COPY ID'),
-                      style: TextButton.styleFrom(foregroundColor: cyan),
+                      style: TextButton.styleFrom(
+                        foregroundColor: cyan,
+                      ),
                     ),
                   ),
                 ],
@@ -1265,7 +1675,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _versionLoaded
                         ? 'Version $installedVersion'
                         : 'Reading version...',
-                    style: const TextStyle(color: muted, fontSize: 11),
+                    style: const TextStyle(
+                      color: muted,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ),
@@ -1285,7 +1698,10 @@ class _SectionHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 13),
+      padding: const EdgeInsets.only(
+        left: 2,
+        bottom: 13,
+      ),
       child: Row(
         children: [
           Container(
