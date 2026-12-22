@@ -24,6 +24,31 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Verify FileProvider XML
+        run: |
+          FILE="android/app/src/main/res/xml/primenet_file_paths.xml"
+
+          echo "Checking: $FILE"
+
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: File does not exist."
+            exit 1
+          fi
+
+          echo "----- XML CONTENT -----"
+          cat -A "$FILE"
+          echo "-----------------------"
+
+          if grep -qi '<?xml' "$FILE"; then
+            echo "ERROR: XML declaration found. It must not be present."
+            exit 1
+          fi
+
+          grep -q '<paths xmlns:android=' "$FILE"
+          grep -q '<files-path' "$FILE"
+
+          echo "XML source check passed."
+
       - name: Read Version
         id: version
         run: |
