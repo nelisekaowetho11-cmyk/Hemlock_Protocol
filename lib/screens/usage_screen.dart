@@ -69,10 +69,17 @@ class _UsageScreenState extends State<UsageScreen> {
       'session_token',
     ]) {
       final token = value[key]?.toString().trim();
-      if (token != null && token.isNotEmpty) return token;
+      if (token != null && token.isNotEmpty) {
+        return token;
+      }
     }
 
-    for (final key in ['data', 'account', 'user', 'client']) {
+    for (final key in [
+      'data',
+      'account',
+      'user',
+      'client',
+    ]) {
       final found = _findToken(value[key]);
       if (found != null) return found;
     }
@@ -228,8 +235,6 @@ class _UsageScreenState extends State<UsageScreen> {
       if (map != null) return map;
     }
 
-    // The updated PrimeNet session endpoint returns
-    // these fields directly, not inside a profile object.
     if (result.containsKey('traffic_used_bytes') ||
         result.containsKey('quota_bytes') ||
         result.containsKey('expires') ||
@@ -437,7 +442,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (match != null) {
       final amount =
-          double.tryParse(match.group(1)!) ?? 0;
+          double.tryParse(match.group(1)!) ?? 0.0;
 
       final unit = match.group(2) ?? 'B';
 
@@ -625,7 +630,7 @@ class _UsageScreenState extends State<UsageScreen> {
     required bool hasAccount,
     required bool unlimited,
   }) {
-    final progress = quota > 0
+    final double progress = quota > 0
         ? (used / quota).clamp(0.0, 1.0).toDouble()
         : 0.0;
 
@@ -641,7 +646,7 @@ class _UsageScreenState extends State<UsageScreen> {
             child: CircularProgressIndicator(
               value: hasAccount && !unlimited
                   ? progress
-                  : 0,
+                  : 0.0,
               strokeWidth: 11,
               strokeCap: StrokeCap.round,
               backgroundColor: const Color(0xFF263B56),
