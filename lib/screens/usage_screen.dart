@@ -27,6 +27,7 @@ class _UsageScreenState extends State<UsageScreen> {
   bool activating = false;
   String? errorMessage;
   String? deviceId;
+  String? sessionToken;
 
   @override
   void initState() {
@@ -34,28 +35,106 @@ class _UsageScreenState extends State<UsageScreen> {
     refreshUsage();
   }
 
-  Future<Map<String, dynamic>> postJson(
-    String path,
-    Map<String, dynamic> body,
-  ) async {
+  Map<String, dynamic>? _asMap(dynamic value) {
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    return null;
+  }
+
+  String? _findToken(dynamic value) {
+    if (value is! Map) return null;
+
+    for (final key in [
+      'token',
+      'access_token',
+      'session_token',
+    ]) {
+      final token = value[key]?.toString().trim();
+      if (token != null && token.isNotEmpty) return token;
+    }
+
+    for (final key in ['data', 'account', 'user', 'client']) {
+      final found = _findToken(value[key]);
+      if (found != null) return found;
+    }
+
+    return null;
+  }
+
+  Future<String?> _loadToken(SharedPreferences prefs) async {
+    for (final key in [
+      'primenet_session_token',
+      'primenet_token',
+    ]) {
+      final value = prefs.getString(key)?.trim();
+      if (value != null && value.isNotEmpty) {
+        return value;
+      }
+    }
+
+    final saved = prefs.getString('primenet_trial_activation');
+    if (saved != null && saved.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(saved);
+        final token = _findToken(decoded);
+
+        if (token != null) {
+          await prefs.setString('primenet_session_token', token);
+          return token;
+        }
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    String? token,
+    String? id,
+  }) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
 
     try {
-      final request = await client
-          .postUrl(Uri.parse('$baseUrl$path'))
-          .timeout(const Duration(seconds: 25));
+      final uri = Uri.parse('$baseUrl$path');
 
-      request.headers.contentType = ContentType.json;
+      final request = method == 'POST'
+          ? await client.postUrl(uri).timeout(
+                const Duration(seconds: 25),
+              )
+          : await client.getUrl(uri).timeout(
+                const Duration(seconds: 25),
+              );
+
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/json',
       );
 
-      request.write(jsonEncode(body));
+      request.headers.contentType = ContentType.json;
 
-      final response = await request.close()
-          .timeout(const Duration(seconds: 25));
+      if (token != null && token.isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $token',
+        );
+      }
+
+      if (id != null && id.isNotEmpty) {
+        request.headers.set('X-Device-Id', id);
+      }
+
+      if (body != null) {
+        request.write(jsonEncode(body));
+      }
+
+      final response = await request.close().timeout(
+            const Duration(seconds: 25),
+          );
 
       final responseText = await utf8.decoder
           .bind(response)
@@ -92,30 +171,27 @@ class _UsageScreenState extends State<UsageScreen> {
     }
   }
 
-  Map<String, dynamic>? extractAccount(Map<String, dynamic> result) {
-    final possibleAccount = [
-      result['account'],
-      result['data'] is Map
-          ? result['data']['account']
-          : null,
-      result['data'],
-      result['user'],
-      result['client'],
-    ];
+  Map<String, dynamic>? _extractProfile(
+    Map<String, dynamic> result,
+  ) {
+    final direct = _asMap(result['profile']);
+    if (direct != null) return direct;
 
-    for (final item in possibleAccount) {
-      if (item is Map) {
-        final map = Map<String, dynamic>.from(item);
+    final data = _asMap(result['data']);
+    if (data != null) {
+      final nested = _asMap(data['profile']);
+      if (nested != null) return nested;
 
-        if (map.containsKey('visible_name') ||
-            map.containsKey('username') ||
-            map.containsKey('traffic_used_bytes') ||
-            map.containsKey('quota_bytes') ||
-            map.containsKey('expires') ||
-            map.containsKey('device_id')) {
-          return map;
-        }
+      if (data.containsKey('traffic_used_bytes') ||
+          data.containsKey('quota_bytes') ||
+          data.containsKey('expires')) {
+        return data;
       }
+    }
+
+    for (final key in ['account', 'user', 'client']) {
+      final map = _asMap(result[key]);
+      if (map != null) return map;
     }
 
     if (result.containsKey('traffic_used_bytes') ||
@@ -151,8 +227,8 @@ class _UsageScreenState extends State<UsageScreen> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final id = prefs.getString('primenet_device_id') ?? '';
 
+      final id = prefs.getString('primenet_device_id') ?? '';
       if (id.isEmpty) {
         throw Exception(
           'Device ID not found. Open Settings first.',
@@ -160,25 +236,33 @@ class _UsageScreenState extends State<UsageScreen> {
       }
 
       deviceId = id;
+      sessionToken = await _loadToken(prefs);
 
-      final result = await postJson(
-        '/api/client/status',
-        {'device_id': id},
+      if (sessionToken == null || sessionToken!.isEmpty) {
+        throw Exception(
+          'No valid session token found. Activate your trial after the panel has been updated to issue a session token.',
+        );
+      }
+
+      final result = await _request(
+        'GET',
+        '/api/client/session',
+        token: sessionToken,
+        id: id,
       );
 
-      final accountData = extractAccount(result);
+      final profile = _extractProfile(result);
 
-      if (accountData == null) {
+      if (profile == null) {
         throw Exception(
-          result['message']?.toString() ??
-              'Your device is not activated or account information is unavailable.',
+          'The server did not return account profile information.',
         );
       }
 
       if (!mounted) return;
 
       setState(() {
-        account = accountData;
+        account = profile;
         errorMessage = null;
         loading = false;
       });
@@ -203,29 +287,28 @@ class _UsageScreenState extends State<UsageScreen> {
       return;
     }
 
-    if (deviceId == null || deviceId!.isEmpty) {
-      await refreshUsage();
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString('primenet_device_id') ?? '';
 
-      if (deviceId == null || deviceId!.isEmpty) {
-        _message('Device ID is not ready. Please try again.');
-        return;
-      }
+    if (id.isEmpty) {
+      _message('Device ID not found. Open Settings first.');
+      return;
     }
 
-    if (!mounted) return;
+    deviceId = id;
 
+    if (!mounted) return;
     setState(() => activating = true);
 
     try {
-      final result = await postJson(
+      final result = await _request(
+        'POST',
         '/api/client/trial/activate',
-        {
+        body: {
           'trial_code': cleanCode,
-          'device_id': deviceId,
+          'device_id': id,
         },
       );
-
-      final prefs = await SharedPreferences.getInstance();
 
       await prefs.setString('primenet_trial_code', cleanCode);
       await prefs.setString(
@@ -234,11 +317,21 @@ class _UsageScreenState extends State<UsageScreen> {
       );
       await prefs.setBool('primenet_trial_activated', true);
 
+      final returnedToken = _findToken(result);
+
+      if (returnedToken != null) {
+        await prefs.setString(
+          'primenet_session_token',
+          returnedToken,
+        );
+        sessionToken = returnedToken;
+      }
+
       if (!mounted) return;
 
       _message(
         result['message']?.toString() ??
-            'Trial code activated successfully.',
+            'Trial activation request completed.',
       );
 
       await refreshUsage(showLoader: false);
@@ -271,7 +364,6 @@ class _UsageScreenState extends State<UsageScreen> {
 
   int _bytes(dynamic value) {
     if (value is num) return value.toInt();
-
     if (value == null) return 0;
 
     final text = value.toString().trim().toUpperCase();
@@ -460,6 +552,7 @@ class _UsageScreenState extends State<UsageScreen> {
     required int used,
     required int quota,
     required bool hasAccount,
+    required bool unlimited,
   }) {
     final progress = quota > 0
         ? (used / quota).clamp(0.0, 1.0).toDouble()
@@ -489,7 +582,7 @@ class _UsageScreenState extends State<UsageScreen> {
             width: 205,
             height: 205,
             child: CircularProgressIndicator(
-              value: hasAccount ? progress : 0,
+              value: hasAccount && !unlimited ? progress : 0,
               strokeWidth: 14,
               strokeCap: StrokeCap.round,
               backgroundColor: const Color(0xFF526B96),
@@ -526,9 +619,11 @@ class _UsageScreenState extends State<UsageScreen> {
                 const SizedBox(height: 5),
                 Text(
                   hasAccount
-                      ? quota > 0
-                          ? '/${formatBytes(quota)}'
-                          : '/Unlimited'
+                      ? unlimited
+                          ? '/Unlimited'
+                          : quota > 0
+                              ? '/${formatBytes(quota)}'
+                              : '/Not set'
                       : '/—',
                   style: const TextStyle(
                     color: Colors.white,
@@ -678,6 +773,12 @@ class _UsageScreenState extends State<UsageScreen> {
       'expires_at',
     ]);
 
+    final unlimited = accountValue(['unlimited']) == true;
+    final status = accountValue(['status'])?.toString() ?? 'Unknown';
+    final name = accountValue(['name', 'visible_name', 'username'])
+            ?.toString() ??
+        'PrimeNet customer';
+
     final hasAccount = account != null;
 
     return Scaffold(
@@ -727,9 +828,31 @@ class _UsageScreenState extends State<UsageScreen> {
                       used: used,
                       quota: quota,
                       hasAccount: hasAccount,
+                      unlimited: unlimited,
                     ),
                   ),
                   const SizedBox(height: 22),
+                  if (hasAccount) ...[
+                    Text(
+                      name,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'Account status: $status',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: usageCyan,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
                   if (!loading && errorMessage != null)
                     _glowCard(
                       child: Column(
@@ -775,7 +898,7 @@ class _UsageScreenState extends State<UsageScreen> {
                         hasAccount ? formatExpiry(expiry) : '—',
                       ),
                       _expiryItem(
-                        'Expiry Time',
+                        'Expiry time',
                         hasAccount
                             ? formatExpiry(expiry, time: true)
                             : '—',
