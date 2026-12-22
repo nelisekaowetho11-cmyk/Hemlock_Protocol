@@ -1,16 +1,18 @@
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const Color usageNavy = Color(0xFF050E20);
-const Color usagePanel = Color(0xFF0B2B59);
-const Color usageBlue = Color(0xFF087BFF);
+const Color usageNavy = Color(0xFF071224);
+const Color usagePanel = Color(0xFF101F36);
+const Color usageBlue = Color(0xFF168CFF);
 const Color usageCyan = Color(0xFF00C8FF);
-const Color usageGold = Color(0xFFFFC928);
-const Color usageMuted = Color(0xFF9BB5D8);
+const Color usageGold = Color(0xFFD3AB4B);
+const Color usageMuted = Color(0xFF8FA5C2);
+const Color usageGreen = Color(0xFF00D99A);
 
 class UsageScreen extends StatefulWidget {
   const UsageScreen({super.key});
@@ -20,19 +22,35 @@ class UsageScreen extends StatefulWidget {
 }
 
 class _UsageScreenState extends State<UsageScreen> {
-  static const String baseUrl = 'https://primenet-vpn.onrender.com';
+  static const String baseUrl =
+      'https://primenet-vpn.onrender.com';
 
   Map<String, dynamic>? account;
+
   bool loading = true;
   bool activating = false;
+
   String? errorMessage;
   String? deviceId;
   String? sessionToken;
+
+  Timer? refreshTimer;
 
   @override
   void initState() {
     super.initState();
     refreshUsage();
+
+    refreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => refreshUsage(showLoader: false),
+    );
+  }
+
+  @override
+  void dispose() {
+    refreshTimer?.cancel();
+    super.dispose();
   }
 
   Map<String, dynamic>? _asMap(dynamic value) {
@@ -62,25 +80,33 @@ class _UsageScreenState extends State<UsageScreen> {
     return null;
   }
 
-  Future<String?> _loadToken(SharedPreferences prefs) async {
+  Future<String?> _loadToken(
+    SharedPreferences prefs,
+  ) async {
     for (final key in [
       'primenet_session_token',
       'primenet_token',
     ]) {
       final value = prefs.getString(key)?.trim();
+
       if (value != null && value.isNotEmpty) {
         return value;
       }
     }
 
-    final saved = prefs.getString('primenet_trial_activation');
+    final saved =
+        prefs.getString('primenet_trial_activation');
+
     if (saved != null && saved.isNotEmpty) {
       try {
         final decoded = jsonDecode(saved);
         final token = _findToken(decoded);
 
         if (token != null) {
-          await prefs.setString('primenet_session_token', token);
+          await prefs.setString(
+            'primenet_session_token',
+            token,
+          );
           return token;
         }
       } catch (_) {}
@@ -115,8 +141,6 @@ class _UsageScreenState extends State<UsageScreen> {
         'application/json',
       );
 
-      request.headers.contentType = ContentType.json;
-
       if (token != null && token.isNotEmpty) {
         request.headers.set(
           HttpHeaders.authorizationHeader,
@@ -129,6 +153,7 @@ class _UsageScreenState extends State<UsageScreen> {
       }
 
       if (body != null) {
+        request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
 
@@ -146,11 +171,15 @@ class _UsageScreenState extends State<UsageScreen> {
       try {
         decoded = jsonDecode(responseText);
       } catch (_) {
-        throw Exception('Invalid response from PrimeNet server.');
+        throw Exception(
+          'Invalid response from PrimeNet server.',
+        );
       }
 
       if (decoded is! Map) {
-        throw Exception('Invalid response from PrimeNet server.');
+        throw Exception(
+          'Invalid response from PrimeNet server.',
+        );
       }
 
       final result = Map<String, dynamic>.from(decoded);
@@ -178,6 +207,7 @@ class _UsageScreenState extends State<UsageScreen> {
     if (direct != null) return direct;
 
     final data = _asMap(result['data']);
+
     if (data != null) {
       final nested = _asMap(data['profile']);
       if (nested != null) return nested;
@@ -189,14 +219,21 @@ class _UsageScreenState extends State<UsageScreen> {
       }
     }
 
-    for (final key in ['account', 'user', 'client']) {
+    for (final key in [
+      'account',
+      'user',
+      'client',
+    ]) {
       final map = _asMap(result[key]);
       if (map != null) return map;
     }
 
+    // The updated PrimeNet session endpoint returns
+    // these fields directly, not inside a profile object.
     if (result.containsKey('traffic_used_bytes') ||
         result.containsKey('quota_bytes') ||
-        result.containsKey('expires')) {
+        result.containsKey('expires') ||
+        result.containsKey('account_name')) {
       return result;
     }
 
@@ -217,7 +254,9 @@ class _UsageScreenState extends State<UsageScreen> {
     return null;
   }
 
-  Future<void> refreshUsage({bool showLoader = true}) async {
+  Future<void> refreshUsage({
+    bool showLoader = true,
+  }) async {
     if (showLoader && mounted) {
       setState(() {
         loading = true;
@@ -228,7 +267,9 @@ class _UsageScreenState extends State<UsageScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      final id = prefs.getString('primenet_device_id') ?? '';
+      final id =
+          prefs.getString('primenet_device_id') ?? '';
+
       if (id.isEmpty) {
         throw Exception(
           'Device ID not found. Open Settings first.',
@@ -238,9 +279,10 @@ class _UsageScreenState extends State<UsageScreen> {
       deviceId = id;
       sessionToken = await _loadToken(prefs);
 
-      if (sessionToken == null || sessionToken!.isEmpty) {
+      if (sessionToken == null ||
+          sessionToken!.isEmpty) {
         throw Exception(
-          'No valid session token found. Activate your trial after the panel has been updated to issue a session token.',
+          'No panel session found. Activate your account first.',
         );
       }
 
@@ -255,7 +297,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
       if (profile == null) {
         throw Exception(
-          'The server did not return account profile information.',
+          'The panel did not return account information.',
         );
       }
 
@@ -266,14 +308,13 @@ class _UsageScreenState extends State<UsageScreen> {
         errorMessage = null;
         loading = false;
       });
-    } catch (e) {
+    } catch (error) {
       if (!mounted) return;
 
       setState(() {
-        errorMessage = e.toString().replaceFirst(
-          'Exception: ',
-          '',
-        );
+        errorMessage = error
+            .toString()
+            .replaceFirst('Exception: ', '');
         loading = false;
       });
     }
@@ -282,22 +323,26 @@ class _UsageScreenState extends State<UsageScreen> {
   Future<void> activateTrial(String code) async {
     final cleanCode = code.trim().toUpperCase();
 
-    if (cleanCode.isEmpty || !cleanCode.startsWith('PRIME-')) {
+    if (cleanCode.isEmpty ||
+        !cleanCode.startsWith('PRIME-')) {
       _message('Enter a valid PRIME- trial code.');
       return;
     }
 
     final prefs = await SharedPreferences.getInstance();
-    final id = prefs.getString('primenet_device_id') ?? '';
+
+    final id =
+        prefs.getString('primenet_device_id') ?? '';
 
     if (id.isEmpty) {
-      _message('Device ID not found. Open Settings first.');
+      _message(
+        'Device ID not found. Open Settings first.',
+      );
       return;
     }
 
-    deviceId = id;
-
     if (!mounted) return;
+
     setState(() => activating = true);
 
     try {
@@ -308,14 +353,23 @@ class _UsageScreenState extends State<UsageScreen> {
           'trial_code': cleanCode,
           'device_id': id,
         },
+        id: id,
       );
 
-      await prefs.setString('primenet_trial_code', cleanCode);
+      await prefs.setString(
+        'primenet_trial_code',
+        cleanCode,
+      );
+
       await prefs.setString(
         'primenet_trial_activation',
         jsonEncode(result),
       );
-      await prefs.setBool('primenet_trial_activated', true);
+
+      await prefs.setBool(
+        'primenet_trial_activated',
+        true,
+      );
 
       final returnedToken = _findToken(result);
 
@@ -324,6 +378,7 @@ class _UsageScreenState extends State<UsageScreen> {
           'primenet_session_token',
           returnedToken,
         );
+
         sessionToken = returnedToken;
       }
 
@@ -331,15 +386,18 @@ class _UsageScreenState extends State<UsageScreen> {
 
       _message(
         result['message']?.toString() ??
-            'Trial activation request completed.',
+            'Account activation completed.',
       );
 
       await refreshUsage(showLoader: false);
-    } catch (e) {
+    } catch (error) {
       if (!mounted) return;
 
       _message(
-        e.toString().replaceFirst('Exception: ', ''),
+        error.toString().replaceFirst(
+          'Exception: ',
+          '',
+        ),
         isError: true,
       );
     } finally {
@@ -349,17 +407,22 @@ class _UsageScreenState extends State<UsageScreen> {
     }
   }
 
-  void _message(String value, {bool isError = false}) {
+  void _message(
+    String value, {
+    bool isError = false,
+  }) {
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(value),
-        backgroundColor:
-            isError ? Colors.red.shade800 : const Color(0xFF123D70),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(value),
+          backgroundColor:
+              isError ? Colors.red.shade900 : usagePanel,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   int _bytes(dynamic value) {
@@ -373,7 +436,9 @@ class _UsageScreenState extends State<UsageScreen> {
     ).firstMatch(text);
 
     if (match != null) {
-      final amount = double.tryParse(match.group(1)!) ?? 0;
+      final amount =
+          double.tryParse(match.group(1)!) ?? 0;
+
       final unit = match.group(2) ?? 'B';
 
       const multipliers = {
@@ -396,19 +461,27 @@ class _UsageScreenState extends State<UsageScreen> {
     if (bytes < 1024) return '$bytes B';
 
     const units = ['KB', 'MB', 'GB', 'TB'];
+
     double amount = bytes.toDouble();
     int index = -1;
 
-    while (amount >= 1024 && index < units.length - 1) {
+    while (amount >= 1024 &&
+        index < units.length - 1) {
       amount /= 1024;
       index++;
     }
 
-    return '${amount.toStringAsFixed(amount >= 100 ? 0 : 1)} ${units[index]}';
+    return '${amount.toStringAsFixed(
+      amount >= 100 ? 0 : 1,
+    )} ${units[index]}';
   }
 
-  String formatExpiry(dynamic value, {bool time = false}) {
-    if (value == null || value.toString().isEmpty) {
+  String formatExpiry(
+    dynamic value, {
+    bool time = false,
+  }) {
+    if (value == null ||
+        value.toString().trim().isEmpty) {
       return 'Not set';
     }
 
@@ -416,8 +489,11 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (value is num) {
       final number = value.toInt();
+
       date = DateTime.fromMillisecondsSinceEpoch(
-        number > 9999999999 ? number : number * 1000,
+        number > 9999999999
+            ? number
+            : number * 1000,
         isUtc: true,
       );
     } else {
@@ -429,17 +505,24 @@ class _UsageScreenState extends State<UsageScreen> {
     final local = date.toLocal();
 
     if (time) {
-      final hour = local.hour.toString().padLeft(2, '0');
-      final minute = local.minute.toString().padLeft(2, '0');
+      final hour =
+          local.hour.toString().padLeft(2, '0');
+
+      final minute =
+          local.minute.toString().padLeft(2, '0');
+
       return '$hour:$minute';
     }
 
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan', 'Feb', 'Mar', 'Apr',
+      'May', 'Jun', 'Jul', 'Aug',
+      'Sep', 'Oct', 'Nov', 'Dec',
     ];
 
-    return '${local.day} ${months[local.month - 1]} ${local.year}';
+    return '${local.day} '
+        '${months[local.month - 1]} '
+        '${local.year}';
   }
 
   void showTrialDialog() {
@@ -451,9 +534,9 @@ class _UsageScreenState extends State<UsageScreen> {
         return AlertDialog(
           backgroundColor: usagePanel,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(18),
             side: BorderSide(
-              color: usageBlue.withValues(alpha: 0.8),
+              color: usageBlue.withValues(alpha: 0.45),
             ),
           ),
           title: const Text(
@@ -465,48 +548,52 @@ class _UsageScreenState extends State<UsageScreen> {
           ),
           content: TextField(
             controller: controller,
-            textCapitalization: TextCapitalization.characters,
-            style: const TextStyle(color: Colors.white),
+            textCapitalization:
+                TextCapitalization.characters,
+            style: const TextStyle(
+              color: Colors.white,
+            ),
             decoration: InputDecoration(
               hintText: 'PRIME-XXXXXXXX',
-              hintStyle: const TextStyle(color: Colors.white54),
+              hintStyle: const TextStyle(
+                color: usageMuted,
+              ),
               filled: true,
               fillColor: usageNavy,
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: usageBlue),
+                borderRadius: BorderRadius.circular(11),
+                borderSide: BorderSide(
+                  color: usageBlue.withValues(alpha: 0.5),
+                ),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(11),
                 borderSide: const BorderSide(
                   color: usageCyan,
-                  width: 1.5,
                 ),
               ),
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
+              onPressed: () =>
+                  Navigator.pop(dialogContext),
               child: const Text(
                 'CANCEL',
-                style: TextStyle(color: Colors.white70),
+                style: TextStyle(color: usageMuted),
               ),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: usageCyan,
-                foregroundColor: usageNavy,
+                backgroundColor: usageBlue,
+                foregroundColor: Colors.white,
               ),
               onPressed: () {
                 final code = controller.text.trim();
                 Navigator.pop(dialogContext);
                 activateTrial(code);
               },
-              child: const Text(
-                'ACTIVATE',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
+              child: const Text('ACTIVATE'),
             ),
           ],
         );
@@ -514,7 +601,7 @@ class _UsageScreenState extends State<UsageScreen> {
     ).then((_) => controller.dispose());
   }
 
-  Widget _glowCard({
+  Widget _card({
     required Widget child,
     EdgeInsets padding = const EdgeInsets.all(17),
   }) {
@@ -522,27 +609,11 @@ class _UsageScreenState extends State<UsageScreen> {
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF12427F),
-            Color(0xFF09234B),
-            Color(0xFF10366A),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(19),
+        color: usagePanel,
+        borderRadius: BorderRadius.circular(17),
         border: Border.all(
-          color: usageBlue.withValues(alpha: 0.7),
-          width: 1.1,
+          color: usageBlue.withValues(alpha: 0.22),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: usageBlue.withValues(alpha: 0.2),
-            blurRadius: 20,
-            spreadRadius: 1,
-          ),
-        ],
       ),
       child: child,
     );
@@ -559,75 +630,77 @@ class _UsageScreenState extends State<UsageScreen> {
         : 0.0;
 
     return SizedBox(
-      width: 220,
-      height: 220,
+      width: 205,
+      height: 205,
       child: Stack(
         alignment: Alignment.center,
         children: [
-          Container(
-            width: 215,
-            height: 215,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: usageCyan.withValues(alpha: 0.13),
-                  blurRadius: 35,
-                  spreadRadius: 5,
-                ),
-              ],
-            ),
-          ),
           SizedBox(
-            width: 205,
-            height: 205,
+            width: 190,
+            height: 190,
             child: CircularProgressIndicator(
-              value: hasAccount && !unlimited ? progress : 0,
-              strokeWidth: 14,
+              value: hasAccount && !unlimited
+                  ? progress
+                  : 0,
+              strokeWidth: 11,
               strokeCap: StrokeCap.round,
-              backgroundColor: const Color(0xFF526B96),
+              backgroundColor: const Color(0xFF263B56),
               valueColor:
-                  const AlwaysStoppedAnimation<Color>(usageCyan),
+                  const AlwaysStoppedAnimation<Color>(
+                usageCyan,
+              ),
             ),
           ),
           SizedBox(
-            width: 175,
+            width: 165,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (loading)
                   const SizedBox(
-                    width: 29,
-                    height: 29,
+                    width: 25,
+                    height: 25,
                     child: CircularProgressIndicator(
                       color: usageCyan,
-                      strokeWidth: 3,
+                      strokeWidth: 2.5,
                     ),
                   )
                 else
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
-                      hasAccount ? formatBytes(used) : '—',
+                      hasAccount
+                          ? formatBytes(used)
+                          : '—',
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 35,
+                        fontSize: 31,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                   ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 7),
                 Text(
-                  hasAccount
-                      ? unlimited
-                          ? '/Unlimited'
+                  !hasAccount
+                      ? '/ —'
+                      : unlimited
+                          ? '/ Unlimited'
                           : quota > 0
-                              ? '/${formatBytes(quota)}'
-                              : '/Not set'
-                      : '/—',
+                              ? '/ ${formatBytes(quota)}'
+                              : '/ Not set',
                   style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 19,
+                    color: usageMuted,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  'DATA USED',
+                  style: TextStyle(
+                    color: usageCyan,
+                    fontSize: 10,
+                    letterSpacing: 1.5,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -639,106 +712,118 @@ class _UsageScreenState extends State<UsageScreen> {
     );
   }
 
-  Widget _expiryItem(String title, String value) {
+  Widget _expiryItem(
+    String title,
+    String value,
+  ) {
     return Expanded(
-      child: Column(
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: usageMuted,
-              fontSize: 13,
-            ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: 15,
+        ),
+        margin: const EdgeInsets.symmetric(
+          horizontal: 5,
+        ),
+        decoration: BoxDecoration(
+          color: usagePanel,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: usageBlue.withValues(alpha: 0.2),
           ),
-          const SizedBox(height: 7),
-          Text(
-            value,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
+        ),
+        child: Column(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                color: usageMuted,
+                fontSize: 11,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              value,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _trialCard(bool hasAccount) {
-    return _glowCard(
+  Widget _trialCard() {
+    return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 43,
-                height: 43,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    colors: [usageCyan, usageBlue],
-                  ),
-                ),
-                child: const Icon(
-                  Icons.vpn_key_rounded,
-                  color: Colors.white,
-                  size: 23,
-                ),
+              const Icon(
+                Icons.vpn_key_rounded,
+                color: usageGold,
+                size: 25,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 11),
               const Expanded(
                 child: Text(
-                  'Trial code',
+                  'Activate your account',
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: 17,
+                    fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            hasAccount
-                ? 'Your device is activated. Your account usage and expiry information are shown above.'
-                : 'Your device is not activated yet. Enter the Trial Code provided by your seller.',
-            style: const TextStyle(
-              color: Colors.white,
+          const SizedBox(height: 12),
+          const Text(
+            'Enter the trial code provided by your seller '
+            'to activate this device.',
+            style: TextStyle(
+              color: usageMuted,
               fontSize: 12,
               height: 1.5,
             ),
           ),
-          const SizedBox(height: 14),
-          Center(
+          const SizedBox(height: 15),
+          SizedBox(
+            width: double.infinity,
             child: OutlinedButton(
-              onPressed: activating ? null : showTrialDialog,
+              onPressed:
+                  activating ? null : showTrialDialog,
               style: OutlinedButton.styleFrom(
                 foregroundColor: usageCyan,
-                side: const BorderSide(
-                  color: usageCyan,
-                  width: 1.4,
+                side: BorderSide(
+                  color: usageCyan.withValues(alpha: 0.6),
                 ),
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 10,
+                  vertical: 12,
                 ),
-                shape: const StadiumBorder(),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
               ),
               child: activating
                   ? const SizedBox(
-                      width: 17,
-                      height: 17,
+                      width: 18,
+                      height: 18,
                       child: CircularProgressIndicator(
                         color: usageCyan,
                         strokeWidth: 2,
                       ),
                     )
                   : const Text(
-                      'Enter trial code',
-                      style: TextStyle(fontWeight: FontWeight.bold),
+                      'ENTER TRIAL CODE',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
             ),
           ),
@@ -773,268 +858,187 @@ class _UsageScreenState extends State<UsageScreen> {
       'expires_at',
     ]);
 
-    final unlimited = accountValue(['unlimited']) == true;
-    final status = accountValue(['status'])?.toString() ?? 'Unknown';
-    final name = accountValue(['name', 'visible_name', 'username'])
-            ?.toString() ??
-        'PrimeNet customer';
+    final unlimited =
+        accountValue(['unlimited']) == true;
+
+    final status = accountValue([
+          'status',
+          'account_status',
+        ])?.toString() ??
+        'Unknown';
+
+    final name = accountValue([
+          'name',
+          'visible_name',
+          'username',
+          'account_name',
+        ])?.toString() ??
+        'PrimeNet Customer';
 
     final hasAccount = account != null;
 
     return Scaffold(
       backgroundColor: usageNavy,
-      body: Stack(
-        children: [
-          const Positioned.fill(
-            child: CustomPaint(
-              painter: _UsageBackgroundPainter(),
+      body: SafeArea(
+        child: RefreshIndicator(
+          color: usageCyan,
+          backgroundColor: usagePanel,
+          onRefresh: () => refreshUsage(),
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(
+              20,
+              17,
+              20,
+              28,
             ),
-          ),
-          SafeArea(
-            child: RefreshIndicator(
-              color: usageCyan,
-              backgroundColor: usagePanel,
-              onRefresh: refreshUsage,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(19, 17, 19, 25),
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Usage',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 27,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        onPressed:
-                            loading ? null : () => refreshUsage(),
-                        tooltip: 'Refresh usage',
-                        icon: const Icon(
-                          Icons.refresh_rounded,
-                          color: usageCyan,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 15),
-                  Center(
-                    child: _usageRing(
-                      used: used,
-                      quota: quota,
-                      hasAccount: hasAccount,
-                      unlimited: unlimited,
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  if (hasAccount) ...[
-                    Text(
-                      name,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      'Account status: $status',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: usageCyan,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                  ],
-                  if (!loading && errorMessage != null)
-                    _glowCard(
-                      child: Column(
-                        children: [
-                          const Icon(
-                            Icons.info_outline_rounded,
-                            color: usageCyan,
-                            size: 29,
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Usage unavailable',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            errorMessage!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: usageMuted,
-                              fontSize: 12,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => refreshUsage(),
-                            child: const Text(
-                              'TRY AGAIN',
-                              style: TextStyle(color: usageCyan),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      _expiryItem(
-                        'Expiry date',
-                        hasAccount ? formatExpiry(expiry) : '—',
-                      ),
-                      _expiryItem(
-                        'Expiry time',
-                        hasAccount
-                            ? formatExpiry(expiry, time: true)
-                            : '—',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  _trialCard(hasAccount),
-                  const SizedBox(height: 25),
-                  const Center(
+                  const Expanded(
                     child: Text(
-                      'CREATED BY - NELISEKA AND R.MUKHETHWA',
+                      'Usage',
                       style: TextStyle(
-                        color: usageCyan,
-                        fontSize: 11,
+                        color: Colors.white,
+                        fontSize: 25,
+                        fontWeight: FontWeight.w900,
                       ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: loading
+                        ? null
+                        : () => refreshUsage(),
+                    tooltip: 'Refresh usage',
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      color: usageCyan,
                     ),
                   ),
                 ],
               ),
-            ),
+
+              const SizedBox(height: 25),
+
+              Center(
+                child: _usageRing(
+                  used: used,
+                  quota: quota,
+                  hasAccount: hasAccount,
+                  unlimited: unlimited,
+                ),
+              ),
+
+              const SizedBox(height: 20),
+
+              if (hasAccount) ...[
+                Text(
+                  name,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Account status: $status',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: usageCyan,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+
+              if (!loading && errorMessage != null) ...[
+                const SizedBox(height: 20),
+                _card(
+                  child: Column(
+                    children: [
+                      const Icon(
+                        Icons.info_outline_rounded,
+                        color: usageGold,
+                        size: 27,
+                      ),
+                      const SizedBox(height: 9),
+                      const Text(
+                        'Usage unavailable',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      Text(
+                        errorMessage!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: usageMuted,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => refreshUsage(),
+                        child: const Text(
+                          'TRY AGAIN',
+                          style: TextStyle(
+                            color: usageCyan,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 22),
+
+              Row(
+                children: [
+                  _expiryItem(
+                    'Expiry date',
+                    hasAccount
+                        ? formatExpiry(expiry)
+                        : '—',
+                  ),
+                  _expiryItem(
+                    'Expiry time',
+                    hasAccount
+                        ? formatExpiry(
+                            expiry,
+                            time: true,
+                          )
+                        : '—',
+                  ),
+                ],
+              ),
+
+              if (!hasAccount) ...[
+                const SizedBox(height: 22),
+                _trialCard(),
+              ],
+
+              const SizedBox(height: 30),
+
+              const Center(
+                child: Text(
+                  'CREATED BY - NELISEKA AND R.MUKHETHWA',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: usageMuted,
+                    fontSize: 9,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
-}
-
-class _UsageBackgroundPainter extends CustomPainter {
-  const _UsageBackgroundPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-
-    final background = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          Color(0xFF06152F),
-          Color(0xFF020A19),
-          Color(0xFF061B3B),
-          Color(0xFF020918),
-        ],
-      ).createShader(rect);
-
-    canvas.drawRect(rect, background);
-
-    final glow = Paint()
-      ..color = usageBlue.withValues(alpha: 0.12)
-      ..maskFilter = const MaskFilter.blur(
-        BlurStyle.normal,
-        65,
-      );
-
-    canvas.drawCircle(
-      Offset(size.width * 0.9, size.height * 0.3),
-      size.width * 0.4,
-      glow,
-    );
-
-    canvas.drawCircle(
-      Offset(size.width * 0.1, size.height * 0.75),
-      size.width * 0.38,
-      glow,
-    );
-
-    final wavePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..shader = const LinearGradient(
-        colors: [
-          Color(0x000078FF),
-          Color(0xFF006EFF),
-          Color(0xFF00C8FF),
-          Color(0xFF087BFF),
-          Color(0x000078FF),
-        ],
-      ).createShader(rect);
-
-    final waveOne = Path()
-      ..moveTo(-size.width * 0.2, size.height * 0.28)
-      ..cubicTo(
-        size.width * 0.25,
-        size.height * 0.15,
-        size.width * 0.43,
-        size.height * 0.46,
-        size.width * 1.15,
-        size.height * 0.23,
-      );
-
-    final waveTwo = Path()
-      ..moveTo(-size.width * 0.2, size.height * 0.74)
-      ..cubicTo(
-        size.width * 0.3,
-        size.height * 0.61,
-        size.width * 0.55,
-        size.height * 0.95,
-        size.width * 1.2,
-        size.height * 0.7,
-      );
-
-    final waveThree = Path()
-      ..moveTo(-size.width * 0.15, size.height * 0.9)
-      ..cubicTo(
-        size.width * 0.28,
-        size.height * 0.76,
-        size.width * 0.7,
-        size.height * 1.08,
-        size.width * 1.2,
-        size.height * 0.85,
-      );
-
-    final waveGlow = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 11
-      ..color = usageCyan.withValues(alpha: 0.07)
-      ..maskFilter = const MaskFilter.blur(
-        BlurStyle.normal,
-        12,
-      );
-
-    canvas.drawPath(waveOne, waveGlow);
-    canvas.drawPath(waveTwo, waveGlow);
-    canvas.drawPath(waveOne, wavePaint);
-    canvas.drawPath(waveTwo, wavePaint);
-
-    final thin = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = usageBlue.withValues(alpha: 0.3);
-
-    canvas.drawPath(waveThree, thin);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
