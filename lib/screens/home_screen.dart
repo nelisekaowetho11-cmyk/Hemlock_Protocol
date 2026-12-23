@@ -42,12 +42,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _deviceId = '';
   String _token = '';
-
   String _download = '0 KB/s';
   String _upload = '0 KB/s';
   String _connectionTime = '00:00:00';
   String _ping = '-- ms';
   String _customMessage = '';
+  String _lastError = '';
 
   Map<String, dynamic> _account = {};
   Map<String, dynamic> _config = {};
@@ -97,12 +97,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _deviceId =
           prefs.getString('primenet_device_id') ?? '';
 
-      if (_deviceId.isEmpty) {
-        if (mounted) setState(() => _loading = false);
-        return;
-      }
-
-      _token = prefs.getString('primenet_session_token') ??
+      _token =
+          prefs.getString('primenet_session_token') ??
           prefs.getString('primenet_token') ??
           '';
 
@@ -120,17 +116,17 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
 
-      if (_token.isEmpty) {
-        if (mounted) setState(() => _loading = false);
+      if (_deviceId.isEmpty || _token.isEmpty) {
+        if (mounted) {
+          setState(() => _loading = false);
+        }
         return;
       }
 
       await _refreshSession();
-
-    } catch (_) {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
+    } catch (e) {
+      _showError('Initialization failed: $e');
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -151,25 +147,22 @@ class _HomeScreenState extends State<HomeScreen> {
           setState(() {
             _connected = true;
             _connecting = false;
+            _lastError = '';
             _connectionStartedAt ??= DateTime.now();
           });
-
           _schedulePing();
         } else if (name == 'connecting') {
           setState(() {
             _connecting = true;
             _connected = false;
-            _connectionStartedAt ??= DateTime.now();
           });
         } else if (name == 'disconnecting') {
-          setState(() {
-            _connecting = true;
-          });
+          setState(() => _connecting = true);
         } else if (name == 'disconnected') {
           _resetConnection();
         }
       },
-      onError: (_) {},
+      onError: (e) => _showError('VPN status error: $e'),
     );
 
     _statsSubscription =
@@ -180,13 +173,8 @@ class _HomeScreenState extends State<HomeScreen> {
         final dynamic s = stats;
 
         setState(() {
-          _download = _formatSpeed(
-            _number(s.downloadSpeed),
-          );
-
-          _upload = _formatSpeed(
-            _number(s.uploadSpeed),
-          );
+          _download = _formatSpeed(_number(s.downloadSpeed));
+          _upload = _formatSpeed(_number(s.uploadSpeed));
         });
       },
       onError: (_) {},
@@ -197,9 +185,8 @@ class _HomeScreenState extends State<HomeScreen> {
       (state) {
         if (!mounted) return;
 
-        final dynamic s = state;
-
         try {
+          final dynamic s = state;
           final startedAt = s.startedAt;
 
           if (startedAt is DateTime &&
@@ -209,6 +196,22 @@ class _HomeScreenState extends State<HomeScreen> {
         } catch (_) {}
       },
       onError: (_) {},
+    );
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+
+    setState(() {
+      _lastError = message;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red.shade800,
+        duration: const Duration(seconds: 6),
+      ),
     );
   }
 
@@ -231,40 +234,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
   double _number(dynamic value) {
     if (value is num) return value.toDouble();
-
-    return double.tryParse(
-          value?.toString() ?? '',
-        ) ??
-        0.0;
+    return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
   String _formatSpeed(double bytes) {
     if (bytes < 1024) {
       return '${bytes.toStringAsFixed(0)} B/s';
     }
-
-    if (bytes < 1024 * 1024) {
+    if (bytes < 1048576) {
       return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
     }
-
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB/s';
+    if (bytes < 1073741824) {
+      return '${(bytes / 1048576).toStringAsFixed(1)} MB/s';
     }
-
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB/s';
+    return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
   }
 
   String _formatDuration(Duration duration) {
-    final hours =
-        duration.inHours.toString().padLeft(2, '0');
-
-    final minutes =
-        (duration.inMinutes % 60).toString().padLeft(2, '0');
-
-    final seconds =
-        (duration.inSeconds % 60).toString().padLeft(2, '0');
-
-    return '$hours:$minutes:$seconds';
+    final h = duration.inHours.toString().padLeft(2, '0');
+    final m = (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
   }
 
   void _updateConnectionClock() {
@@ -286,9 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _pingTimer?.cancel();
     _pingRunning = true;
 
-    setState(() {
-      _ping = '-- ms';
-    });
+    setState(() => _ping = '-- ms');
 
     _pingTimer = Timer(
       const Duration(seconds: 2),
@@ -299,11 +287,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _measurePing() async {
     if (!mounted || !_connected) return;
 
-    final server =
-        (_config['server'] ?? '').toString().trim();
-
-    final port =
-        int.tryParse('${_config['port']}') ?? 0;
+    final server = (_config['server'] ?? '').toString().trim();
+    final port = int.tryParse('${_config['port']}') ?? 0;
 
     if (server.isEmpty || port < 1 || port > 65535) {
       if (mounted) {
@@ -316,7 +301,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     Socket? socket;
-    final stopwatch = Stopwatch()..start();
+    final watch = Stopwatch()..start();
 
     try {
       socket = await Socket.connect(
@@ -325,23 +310,20 @@ class _HomeScreenState extends State<HomeScreen> {
         timeout: const Duration(seconds: 5),
       );
 
-      stopwatch.stop();
+      watch.stop();
 
       if (!mounted || !_connected) return;
 
       setState(() {
-        _ping = '${stopwatch.elapsedMilliseconds} ms';
+        _ping = '${watch.elapsedMilliseconds} ms';
         _pingRunning = false;
       });
-
     } catch (_) {
       if (!mounted) return;
-
       setState(() {
         _ping = '-- ms';
         _pingRunning = false;
       });
-
     } finally {
       socket?.destroy();
     }
@@ -358,7 +340,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     for (final key in ['data', 'session', 'result']) {
       final nested = data[key];
-
       if (nested is Map) {
         final found = _findToken(nested);
         if (found.isNotEmpty) return found;
@@ -368,9 +349,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return '';
   }
 
-  Future<Map<String, dynamic>> _request(
-    String path,
-  ) async {
+  Future<Map<String, dynamic>> _request(String path) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
 
@@ -378,19 +357,15 @@ class _HomeScreenState extends State<HomeScreen> {
       final uri = Uri.parse('$panelUrl$path');
 
       final request = await client.getUrl(uri).timeout(
-            const Duration(seconds: 25),
-          );
+        const Duration(seconds: 25),
+      );
 
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/json',
       );
-
       request.headers.set('X-Device-Id', _deviceId);
-      request.headers.set(
-        'X-Device-Name',
-        Platform.isAndroid ? 'Android device' : 'Mobile device',
-      );
+      request.headers.set('X-Device-Name', 'Android device');
       request.headers.set(
         'X-Device-Platform',
         Platform.operatingSystem,
@@ -401,25 +376,21 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       final response = await request.close().timeout(
-            const Duration(seconds: 25),
-          );
+        const Duration(seconds: 25),
+      );
 
-      final responseBody = await response
+      final body = await response
           .transform(utf8.decoder)
           .join()
           .timeout(const Duration(seconds: 25));
 
-      Map<String, dynamic> data = {};
+      final decoded = jsonDecode(body);
 
-      try {
-        final decoded = jsonDecode(responseBody);
-
-        if (decoded is Map) {
-          data = Map<String, dynamic>.from(decoded);
-        }
-      } catch (_) {
+      if (decoded is! Map) {
         throw Exception('Invalid panel response.');
       }
+
+      final data = Map<String, dynamic>.from(decoded);
 
       if (response.statusCode < 200 ||
           response.statusCode >= 300) {
@@ -432,29 +403,23 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       return data;
-
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<void> _refreshSession({
-    bool silent = false,
-  }) async {
+  Future<void> _refreshSession({bool silent = false}) async {
     if (_deviceId.isEmpty || _token.isEmpty) return;
 
     try {
       final data = await _request('/api/client/session');
-
       final rawConfig = data['config'];
 
       if (rawConfig is! Map) {
-        throw Exception('Invalid VPN configuration.');
+        throw Exception('Panel did not return a VPN configuration.');
       }
 
-      final config =
-          Map<String, dynamic>.from(rawConfig);
-
+      final config = Map<String, dynamic>.from(rawConfig);
       final prefs = await SharedPreferences.getInstance();
 
       final message =
@@ -473,39 +438,37 @@ class _HomeScreenState extends State<HomeScreen> {
             message.isNotEmpty && !messageRead;
         _loading = false;
       });
-
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
 
       if (!silent) {
-        setState(() {
-          _loading = false;
-        });
+        setState(() => _loading = false);
+        _showError('Unable to load account: $e');
       }
     }
+  }
+
+  String _value(Map<String, dynamic> data, String key,
+      [String fallback = '']) {
+    return (data[key] ?? fallback).toString().trim();
   }
 
   Map<String, dynamic> _buildOutbound(
     Map<String, dynamic> config,
   ) {
     final protocol =
-        (config['protocol'] ?? '').toString().toUpperCase();
+        _value(config, 'protocol').toUpperCase();
 
-    final server =
-        (config['server'] ?? '').toString().trim();
-
-    final port =
-        int.tryParse('${config['port']}') ?? 0;
-
-    final secret =
-        (config['secret'] ?? '').toString().trim();
+    final server = _value(config, 'server');
+    final port = int.tryParse(_value(config, 'port')) ?? 0;
+    final secret = _value(config, 'secret');
 
     if (server.isEmpty || port < 1 || port > 65535) {
-      throw Exception('Invalid server address or port.');
+      throw Exception('Invalid target server or port.');
     }
 
     if (secret.isEmpty) {
-      throw Exception('Server credentials are missing.');
+      throw Exception('VPN credentials are missing.');
     }
 
     final outbound = <String, dynamic>{
@@ -514,43 +477,43 @@ class _HomeScreenState extends State<HomeScreen> {
       'server_port': port,
     };
 
-    if (protocol == 'VLESS') {
-      outbound['type'] = 'vless';
-      outbound['uuid'] = secret;
+    switch (protocol) {
+      case 'VLESS':
+        outbound['type'] = 'vless';
+        outbound['uuid'] = secret;
 
-      final flow = (config['flow'] ?? '').toString();
+        final flow = _value(config, 'flow');
+        if (flow.isNotEmpty) outbound['flow'] = flow;
+        break;
 
-      if (flow.isNotEmpty) {
-        outbound['flow'] = flow;
-      }
+      case 'TROJAN':
+        outbound['type'] = 'trojan';
+        outbound['password'] = secret;
+        break;
 
-    } else if (protocol == 'TROJAN') {
-      outbound['type'] = 'trojan';
-      outbound['password'] = secret;
+      case 'VMESS':
+        outbound['type'] = 'vmess';
+        outbound['uuid'] = secret;
+        outbound['security'] = _value(config, 'method', 'auto');
+        outbound['alter_id'] = 0;
+        break;
 
-    } else if (protocol == 'VMESS') {
-      outbound['type'] = 'vmess';
-      outbound['uuid'] = secret;
-      outbound['security'] =
-          (config['method'] ?? 'auto').toString();
-      outbound['alter_id'] = 0;
+      case 'SHADOWSOCKS':
+        outbound['type'] = 'shadowsocks';
+        outbound['method'] =
+            _value(config, 'method', 'aes-128-gcm');
+        outbound['password'] = secret;
+        break;
 
-    } else if (protocol == 'SHADOWSOCKS') {
-      outbound['type'] = 'shadowsocks';
-      outbound['method'] =
-          (config['method'] ?? 'aes-128-gcm').toString();
-      outbound['password'] = secret;
-
-    } else {
-      throw Exception('Unsupported protocol.');
+      default:
+        throw Exception('Unsupported VPN protocol: $protocol');
     }
 
     final security =
-        (config['security'] ?? 'none').toString().toLowerCase();
+        _value(config, 'security', 'none').toLowerCase();
 
     if (security == 'tls' || security == 'reality') {
-      final sni =
-          (config['sni'] ?? '').toString().trim();
+      final sni = _value(config, 'sni');
 
       if (sni.isEmpty) {
         throw Exception('TLS server name is missing.');
@@ -561,16 +524,16 @@ class _HomeScreenState extends State<HomeScreen> {
         'server_name': sni,
       };
 
-      final alpn = (config['alpn'] ?? '').toString();
-
+      final alpn = _value(config, 'alpn');
       if (alpn.isNotEmpty) {
-        tls['alpn'] =
-            alpn.split(',').map((item) => item.trim()).toList();
+        tls['alpn'] = alpn
+            .split(',')
+            .map((item) => item.trim())
+            .where((item) => item.isNotEmpty)
+            .toList();
       }
 
-      final fingerprint =
-          (config['fingerprint'] ?? '').toString();
-
+      final fingerprint = _value(config, 'fingerprint');
       if (fingerprint.isNotEmpty) {
         tls['utls'] = {
           'enabled': true,
@@ -579,9 +542,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (security == 'reality') {
-        final publicKey =
-            (config['public_key'] ?? '').toString();
-
+        final publicKey = _value(config, 'public_key');
         if (publicKey.isEmpty) {
           throw Exception('Reality public key is missing.');
         }
@@ -589,30 +550,29 @@ class _HomeScreenState extends State<HomeScreen> {
         tls['reality'] = {
           'enabled': true,
           'public_key': publicKey,
-          'short_id': (config['short_id'] ?? '').toString(),
+          'short_id': _value(config, 'short_id'),
         };
       }
 
       outbound['tls'] = tls;
+    } else if (security != 'none' && security.isNotEmpty) {
+      throw Exception('Unsupported security type: $security');
     }
 
     final transport =
-        (config['transport'] ?? 'tcp').toString().toLowerCase();
+        _value(config, 'transport', 'tcp').toLowerCase();
 
     if (transport == 'ws') {
+      final host = _value(config, 'host');
+
       outbound['transport'] = {
         'type': 'ws',
-        'path': (config['path'] ?? '/').toString(),
-        if ((config['host'] ?? '').toString().isNotEmpty)
-          'headers': {
-            'Host': (config['host'] ?? '').toString(),
-          },
+        'path': _value(config, 'path', '/'),
+        if (host.isNotEmpty)
+          'headers': {'Host': host},
       };
-
     } else if (transport == 'grpc') {
-      final serviceName =
-          (config['service_name'] ?? '').toString();
-
+      final serviceName = _value(config, 'service_name');
       if (serviceName.isEmpty) {
         throw Exception('gRPC service name is missing.');
       }
@@ -621,22 +581,15 @@ class _HomeScreenState extends State<HomeScreen> {
         'type': 'grpc',
         'service_name': serviceName,
       };
-
     } else if (transport == 'httpupgrade') {
       outbound['transport'] = {
         'type': 'httpupgrade',
-        'path': (config['path'] ?? '/').toString(),
-        if ((config['host'] ?? '').toString().isNotEmpty)
-          'host': (config['host'] ?? '').toString(),
+        'path': _value(config, 'path', '/'),
+        if (_value(config, 'host').isNotEmpty)
+          'host': _value(config, 'host'),
       };
-
-    } else if (transport == 'xhttp') {
-      throw Exception(
-        'XHTTP needs a compatible sing-box core configuration.',
-      );
-
     } else if (transport != 'tcp' && transport.isNotEmpty) {
-      throw Exception('Unsupported transport.');
+      throw Exception('Unsupported transport: $transport');
     }
 
     if (config['mux'] == true &&
@@ -646,13 +599,97 @@ class _HomeScreenState extends State<HomeScreen> {
       };
     }
 
+    return outbound;
+  }
+
+  Map<String, dynamic> _buildConfiguration(
+    Map<String, dynamic> config,
+  ) {
+    final outbound = _buildOutbound(config);
+
+    final outbounds = <Map<String, dynamic>>[];
+
     if (config['proxy'] == true) {
-      throw Exception(
-        'Proxy host and payload are missing from the configuration.',
+      final proxyAddress = _value(config, 'proxy_address');
+
+      if (proxyAddress.isEmpty) {
+        throw Exception('Proxy address is missing.');
+      }
+
+      final proxyUri = Uri.tryParse(
+        proxyAddress.contains('://')
+            ? proxyAddress
+            : 'http://$proxyAddress',
       );
+
+      if (proxyUri == null ||
+          proxyUri.host.isEmpty ||
+          proxyUri.port < 1) {
+        throw Exception('Invalid HTTP proxy address.');
+      }
+
+      outbounds.add({
+        'type': 'http',
+        'tag': 'primenet-proxy',
+        'server': proxyUri.host,
+        'server_port': proxyUri.port,
+      });
+
+      outbound['detour'] = 'primenet-proxy';
     }
 
-    return outbound;
+    outbounds.add(outbound);
+
+    outbounds.addAll([
+      {
+        'type': 'direct',
+        'tag': 'direct',
+      },
+      {
+        'type': 'block',
+        'tag': 'block',
+      },
+    ]);
+
+    return {
+      'log': {
+        'level': 'info',
+        'timestamp': true,
+      },
+      'dns': {
+        'servers': [
+          {
+            'tag': 'remote-dns',
+            'address': '1.1.1.1',
+            'detour': 'primenet',
+          },
+          {
+            'tag': 'local-dns',
+            'address': 'local',
+          },
+        ],
+        'final': 'remote-dns',
+      },
+      'inbounds': [
+        {
+          'type': 'tun',
+          'tag': 'tun-in',
+          'interface_name': 'tun0',
+          'address': [
+            '172.19.0.1/30',
+            'fdfe:dcba:9876::1/126',
+          ],
+          'auto_route': true,
+          'strict_route': true,
+          'stack': 'mixed',
+        },
+      ],
+      'outbounds': outbounds,
+      'route': {
+        'auto_detect_interface': true,
+        'final': 'primenet',
+      },
+    };
   }
 
   Future<void> _connect() async {
@@ -663,20 +700,28 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    if (_loading || _config.isEmpty) return;
+    if (_loading || _config.isEmpty) {
+      _showError('Your VPN account is not loaded yet.');
+      return;
+    }
 
     final status =
-        (_account['status'] ?? '').toString().toLowerCase();
+        _value(_account, 'status').toLowerCase();
 
-    final canConnect = _account['can_connect'] == true ||
+    final canConnect =
+        _account['can_connect'] == true ||
         status == 'active' ||
         status == 'enabled';
 
-    if (!canConnect) return;
+    if (!canConnect) {
+      _showError('Your VPN account is not active.');
+      return;
+    }
 
     setState(() {
       _connecting = true;
       _connected = false;
+      _lastError = '';
       _connectionStartedAt = DateTime.now();
       _connectionTime = '00:00:00';
       _download = '0 KB/s';
@@ -688,63 +733,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _pingTimer?.cancel();
 
     try {
-      final outbound = _buildOutbound(_config);
-
-      final configuration = jsonEncode({
-        'log': {
-          'level': 'warn',
-          'timestamp': true,
-        },
-        'dns': {
-          'servers': [
-            {
-              'tag': 'remote-dns',
-              'address': '1.1.1.1',
-              'detour': 'primenet',
-            },
-            {
-              'tag': 'local-dns',
-              'address': 'local',
-            },
-          ],
-          'final': 'remote-dns',
-        },
-        'inbounds': [
-          {
-            'type': 'tun',
-            'tag': 'tun-in',
-            'interface_name': 'tun0',
-            'address': [
-              '172.19.0.1/30',
-              'fdfe:dcba:9876::1/126',
-            ],
-            'auto_route': true,
-            'strict_route': true,
-            'stack': 'mixed',
-          },
-        ],
-        'outbounds': [
-          outbound,
-          {
-            'type': 'direct',
-            'tag': 'direct',
-          },
-          {
-            'type': 'block',
-            'tag': 'block',
-          },
-        ],
-        'route': {
-          'auto_detect_interface': true,
-          'final': 'primenet',
-        },
-      });
+      final configuration =
+          jsonEncode(_buildConfiguration(_config));
 
       final validationError =
           await SingBox.instance.validateConfig(configuration);
 
       if (validationError != null &&
-          validationError.isNotEmpty) {
+          validationError.toString().isNotEmpty) {
         throw Exception(validationError);
       }
 
@@ -760,7 +756,6 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _connected = connected;
         _connecting = false;
-
         if (!connected) {
           _connectionStartedAt = null;
           _connectionTime = '00:00:00';
@@ -769,11 +764,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (connected) {
         _schedulePing();
+      } else {
+        _showError('sing-box did not establish the connection.');
       }
-
-    } catch (_) {
-      if (!mounted) return;
+    } catch (e) {
       _resetConnection();
+      _showError('Connection failed: $e');
     }
   }
 
@@ -782,7 +778,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       await SingBox.instance.disconnect();
-    } catch (_) {}
+    } catch (e) {
+      _showError('Disconnect error: $e');
+    }
 
     _resetConnection();
   }
@@ -797,14 +795,11 @@ class _HomeScreenState extends State<HomeScreen> {
         : _customMessage;
 
     final prefs = await SharedPreferences.getInstance();
-
     await prefs.setBool('primenet_message_read', true);
 
     if (!mounted) return;
 
-    setState(() {
-      _hasUnreadMessage = false;
-    });
+    setState(() => _hasUnreadMessage = false);
 
     showDialog<void>(
       context: context,
@@ -850,10 +845,7 @@ class _HomeScreenState extends State<HomeScreen> {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: const Color(0xFF071B42),
-          border: Border.all(
-            color: ringColor,
-            width: 4,
-          ),
+          border: Border.all(color: ringColor, width: 4),
           boxShadow: [
             BoxShadow(
               color: ringColor.withValues(alpha: 0.20),
@@ -948,28 +940,23 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text(
               'Server',
-              style: TextStyle(
-                color: muted,
-                fontSize: 15,
-              ),
+              style: TextStyle(color: muted, fontSize: 15),
             ),
             const SizedBox(height: 10),
-            const Row(
+            Row(
               children: [
-                Text(
-                  '🇿🇦',
-                  style: TextStyle(fontSize: 25),
-                ),
-                SizedBox(width: 9),
+                const Text('🇿🇦',
+                    style: TextStyle(fontSize: 25)),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Prime Server',
+                    _value(_config, 'server', 'Prime Server'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
-                      fontSize: 17,
+                      fontSize: 15,
                     ),
                   ),
                 ),
@@ -1001,10 +988,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text(
               'PING',
-              style: TextStyle(
-                color: muted,
-                fontSize: 15,
-              ),
+              style: TextStyle(color: muted, fontSize: 15),
             ),
             const SizedBox(height: 10),
             FittedBox(
@@ -1041,10 +1025,7 @@ class _HomeScreenState extends State<HomeScreen> {
               alignment: Alignment.centerLeft,
               child: Text(
                 'LIVE SPEED',
-                style: TextStyle(
-                  color: muted,
-                  fontSize: 15,
-                ),
+                style: TextStyle(color: muted, fontSize: 15),
               ),
             ),
           ),
@@ -1102,11 +1083,7 @@ class _HomeScreenState extends State<HomeScreen> {
               color: color.withValues(alpha: 0.10),
               shape: BoxShape.circle,
             ),
-            child: Icon(
-              icon,
-              color: color,
-              size: 25,
-            ),
+            child: Icon(icon, color: color, size: 25),
           ),
           const SizedBox(width: 9),
           Expanded(
@@ -1142,6 +1119,30 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _errorPanel() {
+    if (_lastError.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.red.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Colors.red.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        _lastError,
+        style: const TextStyle(
+          color: Colors.redAccent,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1150,17 +1151,11 @@ class _HomeScreenState extends State<HomeScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final height = constraints.maxHeight;
-
             final circleSize =
                 (height * 0.27).clamp(150.0, 200.0);
 
             return Padding(
-              padding: const EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                8,
-              ),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               child: Column(
                 children: [
                   SizedBox(
@@ -1223,19 +1218,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
-
-                  SizedBox(height: height * 0.075),
-
-                  Center(
-                    child: _connectionButton(circleSize),
-                  ),
-
-                  SizedBox(height: height * 0.035),
-
+                  SizedBox(height: height * 0.055),
+                  Center(child: _connectionButton(circleSize)),
+                  SizedBox(height: height * 0.025),
                   _connectionStatus(),
-
-                  SizedBox(height: height * 0.035),
-
+                  _errorPanel(),
+                  SizedBox(height: height * 0.025),
                   Row(
                     children: [
                       _serverCard(),
@@ -1243,13 +1231,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       _pingCard(),
                     ],
                   ),
-
                   SizedBox(height: height * 0.018),
-
                   _speedPanel(),
-
                   const Spacer(),
-
                   const Text(
                     'CREATED BY - NELISEKA AND R.MUKHETHWA',
                     textAlign: TextAlign.center,
@@ -1259,7 +1243,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       letterSpacing: 0.3,
                     ),
                   ),
-
                   const SizedBox(height: 12),
                 ],
               ),
