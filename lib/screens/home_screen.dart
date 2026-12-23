@@ -6,7 +6,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sing_box/sing_box.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -20,16 +19,15 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color panel = Color(0xFF101F36);
   static const Color blue = Color(0xFF168CFF);
   static const Color cyan = Color(0xFF00C8FF);
-  static const Color gold = Color(0xFFD3AB4B);
   static const Color muted = Color(0xFF8FA5C2);
   static const Color green = Color(0xFF00D99A);
   static const Color orange = Color(0xFFFFA52E);
 
   static const String panelUrl = 'https://primenet-vpn.onrender.com';
-  static const String whatsappUrl = 'https://wa.me/27728582891';
 
   Timer? _refreshTimer;
   Timer? _clockTimer;
+  Timer? _pingTimer;
 
   StreamSubscription<dynamic>? _statusSubscription;
   StreamSubscription<dynamic>? _statsSubscription;
@@ -38,23 +36,14 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = true;
   bool _connecting = false;
   bool _connected = false;
-  bool _hasUnreadMessage = false;
+  bool _pingRunning = false;
 
   String _deviceId = '';
   String _token = '';
 
-  String _accountName = 'PrimeNet Customer';
   String _statusMessage = 'Checking account...';
-  String _serverName = 'Loading server...';
-  String _protocol = '';
-  String _expiry = 'Not available';
-  String _quota = 'Not available';
-  String _used = 'Not available';
-  String _remaining = 'Not available';
-  String _customMessage = '';
-
-  String _download = '0 B/s';
-  String _upload = '0 B/s';
+  String _download = '0 KB/s';
+  String _upload = '0 KB/s';
   String _connectionTime = '00:00:00';
   String _ping = '-- ms';
 
@@ -84,26 +73,13 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _refreshTimer?.cancel();
     _clockTimer?.cancel();
+    _pingTimer?.cancel();
 
     _statusSubscription?.cancel();
     _statsSubscription?.cancel();
     _stateSubscription?.cancel();
 
     super.dispose();
-  }
-
-  void _message(String message) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: panel,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
   }
 
   Future<void> _initializeHome() async {
@@ -119,9 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _deviceId = prefs.getString('primenet_device_id') ?? '';
 
       if (_deviceId.isEmpty) {
-        throw Exception(
-          'Device ID is missing. Open Settings and activate your account.',
-        );
+        throw Exception('Device ID is missing. Activate your account in Settings.');
       }
 
       _token = prefs.getString('primenet_session_token') ??
@@ -129,13 +103,11 @@ class _HomeScreenState extends State<HomeScreen> {
           '';
 
       if (_token.isEmpty) {
-        final activation =
-            prefs.getString('primenet_trial_activation');
+        final activation = prefs.getString('primenet_trial_activation');
 
         if (activation != null && activation.isNotEmpty) {
           try {
             final decoded = jsonDecode(activation);
-
             if (decoded is Map) {
               _token = _findToken(decoded);
             }
@@ -144,15 +116,12 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (_token.isEmpty) {
-        throw Exception(
-          'No panel session token found. Activate your account in Settings.',
-        );
+        throw Exception('No panel session token found. Activate your account in Settings.');
       }
 
       await _refreshSession();
     } catch (error) {
       if (!mounted) return;
-
       setState(() {
         _loading = false;
         _statusMessage = _cleanError(error);
@@ -180,25 +149,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
           if (_connected) {
             _connecting = false;
-            _statusMessage = 'VPN connected';
             _connectionStartedAt ??= DateTime.now();
+            _statusMessage = 'VPN connected';
           } else if (name == 'disconnected') {
             _connecting = false;
             _connected = false;
             _connectionStartedAt = null;
             _connectionTime = '00:00:00';
-            _download = '0 B/s';
-            _upload = '0 B/s';
-
-            if (_statusMessage == 'VPN connected') {
-              _statusMessage = 'VPN disconnected';
-            }
+            _download = '0 KB/s';
+            _upload = '0 KB/s';
+            _ping = '-- ms';
+            _pingRunning = false;
+            _pingTimer?.cancel();
+            _statusMessage = 'VPN disconnected';
           }
         });
+
+        if (_connected) {
+          _schedulePing();
+        }
       },
       onError: (error) {
         if (!mounted) return;
-
         setState(() {
           _statusMessage = _cleanError(error);
         });
@@ -208,19 +180,15 @@ class _HomeScreenState extends State<HomeScreen> {
     _statsSubscription =
         SingBox.instance.watchConnectionStats().listen(
       (stats) {
-        if (!mounted) return;
+        if (!mounted || !_connected) return;
 
         final dynamic s = stats;
 
-        final download = _number(s.downloadSpeed);
-        final upload = _number(s.uploadSpeed);
-
         setState(() {
-          _download = _formatSpeed(download);
-          _upload = _formatSpeed(upload);
+          _download = _formatSpeed(_number(s.downloadSpeed));
+          _upload = _formatSpeed(_number(s.uploadSpeed));
 
           final duration = s.duration;
-
           if (duration is Duration) {
             _connectionTime = _formatDuration(duration);
           }
@@ -238,15 +206,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
         try {
           final startedAt = s.startedAt;
-
-          if (startedAt is DateTime && startedAt != DateTime(1970)) {
+          if (startedAt is DateTime &&
+              startedAt != DateTime(1970)) {
             _connectionStartedAt = startedAt;
           }
         } catch (_) {}
 
         try {
           final error = s.error;
-
           if (error != null && error.toString().isNotEmpty) {
             setState(() {
               _statusMessage = error.toString();
@@ -269,11 +236,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (bytes < 1024 * 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+      return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
     }
 
     if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB/s';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB/s';
     }
 
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB/s';
@@ -290,17 +257,79 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _updateConnectionClock() {
-    if (!mounted) return;
-    if (!_connecting && !_connected) return;
+    if (!mounted || (!_connecting && !_connected)) return;
 
     final started = _connectionStartedAt;
     if (started == null) return;
 
-    final elapsed = DateTime.now().difference(started);
+    setState(() {
+      _connectionTime = _formatDuration(
+        DateTime.now().difference(started),
+      );
+    });
+  }
+
+  void _schedulePing() {
+    if (_pingRunning || !_connected) return;
+
+    _pingTimer?.cancel();
+    _pingRunning = true;
 
     setState(() {
-      _connectionTime = _formatDuration(elapsed);
+      _ping = '-- ms';
     });
+
+    _pingTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted && _connected) {
+        _measurePing();
+      }
+    });
+  }
+
+  Future<void> _measurePing() async {
+    if (!_connected || !mounted) return;
+
+    final server = (_config['server'] ?? '').toString().trim();
+    final port = int.tryParse('${_config['port']}') ?? 0;
+
+    if (server.isEmpty || port < 1 || port > 65535) {
+      if (mounted) {
+        setState(() {
+          _ping = '-- ms';
+          _pingRunning = false;
+        });
+      }
+      return;
+    }
+
+    Socket? socket;
+    final stopwatch = Stopwatch()..start();
+
+    try {
+      socket = await Socket.connect(
+        server,
+        port,
+        timeout: const Duration(seconds: 5),
+      );
+
+      stopwatch.stop();
+
+      if (!mounted || !_connected) return;
+
+      setState(() {
+        _ping = '${stopwatch.elapsedMilliseconds} ms';
+        _pingRunning = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+
+      setState(() {
+        _ping = '-- ms';
+        _pingRunning = false;
+      });
+    } finally {
+      socket?.destroy();
+    }
   }
 
   String _findToken(Map<dynamic, dynamic> data) {
@@ -314,7 +343,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     for (final key in ['data', 'session', 'result']) {
       final nested = data[key];
-
       if (nested is Map) {
         final found = _findToken(nested);
         if (found.isNotEmpty) return found;
@@ -354,19 +382,15 @@ class _HomeScreenState extends State<HomeScreen> {
         HttpHeaders.acceptHeader,
         'application/json',
       );
-
       request.headers.set('X-Device-Id', _deviceId);
-
       request.headers.set(
         'X-Device-Name',
         Platform.isAndroid ? 'Android device' : 'Mobile device',
       );
-
       request.headers.set(
         'X-Device-Platform',
         Platform.operatingSystem,
       );
-
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Bearer $_token',
@@ -390,7 +414,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       try {
         final decoded = jsonDecode(responseBody);
-
         if (decoded is Map) {
           data = Map<String, dynamic>.from(decoded);
         }
@@ -429,110 +452,33 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final config = Map<String, dynamic>.from(rawConfig);
-
       final status = (data['status'] ?? '').toString().toLowerCase();
 
       final canConnect = data['can_connect'] == true ||
           status == 'active' ||
           status == 'enabled';
 
-      final quotaBytes = _number(data['quota_bytes']);
-      final usedBytes = _number(data['traffic_used_bytes']);
-
-      final double remainingBytes = quotaBytes <= 0
-          ? 0.0
-          : (quotaBytes - usedBytes)
-              .clamp(0.0, quotaBytes)
-              .toDouble();
-
       if (!mounted) return;
 
       setState(() {
         _config = config;
         _account = data;
-
-        _accountName = (data['account_name'] ??
-                data['visible_name'] ??
-                'PrimeNet Customer')
-            .toString();
-
-        _expiry = _formatExpiry(data['expires']);
-
-        _quota = quotaBytes <= 0
-            ? 'Unlimited'
-            : _formatBytes(quotaBytes);
-
-        _used = _formatBytes(usedBytes);
-
-        _remaining = quotaBytes <= 0
-            ? 'Unlimited'
-            : _formatBytes(remainingBytes);
-
-        _customMessage =
-            (data['custom_message'] ?? '').toString();
-
-        _hasUnreadMessage = _customMessage.isNotEmpty;
-
-        _protocol =
-            (config['protocol'] ?? data['protocol'] ?? '')
-                .toString()
-                .toUpperCase();
-
-        _serverName = (config['name'] ??
-                data['server_name'] ??
-                _protocol)
-            .toString();
+        _loading = false;
 
         _statusMessage = canConnect
             ? 'Your account is ready'
             : (data['blocked_reason'] ??
                     'Your account is not allowed to connect.')
                 .toString();
-
-        _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || silent) return;
 
-      if (!silent) {
-        setState(() {
-          _loading = false;
-          _statusMessage = _cleanError(error);
-        });
-      }
+      setState(() {
+        _loading = false;
+        _statusMessage = _cleanError(error);
+      });
     }
-  }
-
-  String _formatExpiry(dynamic value) {
-    if (value == null || value.toString().isEmpty) {
-      return 'Not available';
-    }
-
-    final parsed = DateTime.tryParse(value.toString());
-
-    if (parsed == null) return value.toString();
-
-    final local = parsed.toLocal();
-
-    return '${local.day.toString().padLeft(2, '0')}/'
-        '${local.month.toString().padLeft(2, '0')}/'
-        '${local.year}';
-  }
-
-  String _formatBytes(double bytes) {
-    if (bytes <= 0) return '0 B';
-
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-
-    var value = bytes;
-    var index = 0;
-
-    while (value >= 1024 && index < units.length - 1) {
-      value /= 1024;
-      index++;
-    }
-
-    return '${value.toStringAsFixed(2)} ${units[index]}';
   }
 
   Map<String, dynamic> _buildOutbound(
@@ -542,9 +488,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (config['protocol'] ?? '').toString().toUpperCase();
 
     final server = (config['server'] ?? '').toString().trim();
-
     final port = int.tryParse('${config['port']}') ?? 0;
-
     final secret = (config['secret'] ?? '').toString().trim();
 
     if (server.isEmpty || port < 1 || port > 65535) {
@@ -566,7 +510,6 @@ class _HomeScreenState extends State<HomeScreen> {
       outbound['uuid'] = secret;
 
       final flow = (config['flow'] ?? '').toString();
-
       if (flow.isNotEmpty) {
         outbound['flow'] = flow;
       }
@@ -604,7 +547,6 @@ class _HomeScreenState extends State<HomeScreen> {
       };
 
       final alpn = (config['alpn'] ?? '').toString();
-
       if (alpn.isNotEmpty) {
         tls['alpn'] =
             alpn.split(',').map((item) => item.trim()).toList();
@@ -702,10 +644,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    if (_loading) {
-      _message('Please wait while your account loads.');
-      return;
-    }
+    if (_loading) return;
 
     final status =
         (_account['status'] ?? '').toString().toLowerCase();
@@ -714,24 +653,17 @@ class _HomeScreenState extends State<HomeScreen> {
         status == 'active' ||
         status == 'enabled';
 
-    if (!canConnect) {
-      _message(_statusMessage);
-      return;
-    }
-
-    if (_config.isEmpty) {
-      _message('The panel has not provided a server configuration.');
-      return;
-    }
+    if (!canConnect || _config.isEmpty) return;
 
     setState(() {
       _connecting = true;
       _connected = false;
       _connectionStartedAt = DateTime.now();
       _connectionTime = '00:00:00';
-      _download = '0 B/s';
-      _upload = '0 B/s';
-      _statusMessage = 'Preparing server configuration...';
+      _download = '0 KB/s';
+      _upload = '0 KB/s';
+      _ping = '-- ms';
+      _statusMessage = 'Connecting...';
     });
 
     try {
@@ -802,8 +734,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (!mounted) return;
 
+      final isNowConnected = SingBox.instance.isConnected;
+
       setState(() {
-        _connected = SingBox.instance.isConnected;
+        _connected = isNowConnected;
         _connecting = false;
 
         if (_connected) {
@@ -811,11 +745,13 @@ class _HomeScreenState extends State<HomeScreen> {
           _connectionStartedAt ??= DateTime.now();
         } else {
           _statusMessage = 'Connection was not confirmed';
+          _connectionStartedAt = null;
+          _connectionTime = '00:00:00';
         }
       });
 
-      if (!_connected) {
-        _message('The VPN did not confirm a connection.');
+      if (_connected) {
+        _schedulePing();
       }
     } catch (error) {
       if (!mounted) return;
@@ -825,16 +761,17 @@ class _HomeScreenState extends State<HomeScreen> {
         _connected = false;
         _connectionStartedAt = null;
         _connectionTime = '00:00:00';
-        _download = '0 B/s';
-        _upload = '0 B/s';
+        _download = '0 KB/s';
+        _upload = '0 KB/s';
+        _ping = '-- ms';
         _statusMessage = _cleanError(error);
       });
-
-      _message(_cleanError(error));
     }
   }
 
   Future<void> _disconnect() async {
+    _pingTimer?.cancel();
+
     try {
       await SingBox.instance.disconnect();
 
@@ -845,354 +782,21 @@ class _HomeScreenState extends State<HomeScreen> {
         _connecting = false;
         _connectionStartedAt = null;
         _connectionTime = '00:00:00';
-        _download = '0 B/s';
-        _upload = '0 B/s';
+        _download = '0 KB/s';
+        _upload = '0 KB/s';
+        _ping = '-- ms';
+        _pingRunning = false;
         _statusMessage = 'VPN disconnected';
       });
     } catch (error) {
-      _message(_cleanError(error));
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = _cleanError(error);
+      });
     }
   }
 
-  Future<void> _openNotifications() async {
-    await _refreshSession(silent: true);
-
-    if (!mounted) return;
-
-    final message = _customMessage.isEmpty
-        ? 'You have no new messages.'
-        : _customMessage;
-
-    setState(() {
-      _hasUnreadMessage = false;
-    });
-
-    final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setBool('primenet_message_read', true);
-
-    if (!mounted) return;
-
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: panel,
-        title: const Text(
-          'PrimeNet messages',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: Text(
-          message,
-          style: const TextStyle(
-            color: muted,
-            height: 1.5,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text(
-              'CLOSE',
-              style: TextStyle(color: cyan),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _contactSeller() async {
-    try {
-      final opened = await launchUrl(
-        Uri.parse(whatsappUrl),
-        mode: LaunchMode.externalApplication,
-      );
-
-      if (!opened) {
-        _message('Could not open WhatsApp.');
-      }
-    } catch (_) {
-      _message('Could not open WhatsApp.');
-    }
-  }
-
-  Widget _serverCard() {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(17),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0B1E43),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(
-            color: blue.withValues(alpha: 0.25),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'SERVER',
-              style: TextStyle(
-                color: muted,
-                fontSize: 12,
-                letterSpacing: 1,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(
-                  Icons.public_rounded,
-                  color: cyan,
-                  size: 25,
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    _serverName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Text(
-              _protocol.isEmpty ? 'No protocol' : _protocol,
-              style: const TextStyle(
-                color: muted,
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _pingCard() {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(17),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0B1E43),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(
-            color: blue.withValues(alpha: 0.25),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'PING',
-              style: TextStyle(
-                color: muted,
-                fontSize: 12,
-                letterSpacing: 1,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _ping,
-              maxLines: 1,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Latency',
-              style: TextStyle(
-                color: muted,
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _speedPanel() {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF0B1E43),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: blue.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(17, 15, 17, 13),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'LIVE SPEED',
-                style: TextStyle(
-                  color: muted,
-                  fontSize: 12,
-                  letterSpacing: 1,
-                ),
-              ),
-            ),
-          ),
-          Divider(
-            height: 1,
-            color: blue.withValues(alpha: 0.2),
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _speedItem(
-                  icon: Icons.arrow_downward_rounded,
-                  label: 'DOWNLOAD',
-                  value: _download,
-                  color: cyan,
-                ),
-              ),
-              Container(
-                width: 1,
-                height: 78,
-                color: blue.withValues(alpha: 0.2),
-              ),
-              Expanded(
-                child: _speedItem(
-                  icon: Icons.arrow_upward_rounded,
-                  label: 'UPLOAD',
-                  value: _upload,
-                  color: green,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _speedItem({
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 17,
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.10),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              icon,
-              color: color,
-              size: 25,
-            ),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    color: muted,
-                    fontSize: 9,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    value,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _accountPanel() {
-    return Container(
-      padding: const EdgeInsets.all(17),
-      decoration: BoxDecoration(
-        color: panel,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: blue.withValues(alpha: 0.18),
-        ),
-      ),
-      child: Column(
-        children: [
-          _accountLine('CUSTOMER', _accountName),
-          _accountLine('EXPIRY', _expiry),
-          _accountLine('TRAFFIC LIMIT', _quota),
-          _accountLine('TRAFFIC USED', _used),
-          _accountLine('TRAFFIC REMAINING', _remaining),
-        ],
-      ),
-    );
-  }
-
-  Widget _accountLine(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: muted,
-                fontSize: 10,
-                letterSpacing: 0.7,
-              ),
-            ),
-          ),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _connectionButton() {
+  Widget _connectionButton(double size) {
     final Color ringColor = _connected
         ? green
         : _connecting
@@ -1203,18 +807,18 @@ class _HomeScreenState extends State<HomeScreen> {
       onTap: _connecting ? null : _connect,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 350),
-        width: 190,
-        height: 190,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: const Color(0xFF071B42),
           border: Border.all(
             color: ringColor,
-            width: 3,
+            width: 4,
           ),
           boxShadow: [
             BoxShadow(
-              color: ringColor.withValues(alpha: 0.18),
+              color: ringColor.withValues(alpha: 0.20),
               blurRadius: 35,
               spreadRadius: 5,
             ),
@@ -1223,31 +827,34 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text(
+            Text(
               'P',
               style: TextStyle(
                 color: blue,
-                fontSize: 85,
+                fontSize: size * 0.49,
                 height: 1,
                 fontWeight: FontWeight.w900,
                 fontStyle: FontStyle.italic,
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              _connectionTime,
-              style: const TextStyle(
-                color: green,
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.5,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _connectionTime,
+                style: const TextStyle(
+                  color: green,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.5,
+                ),
               ),
             ),
             if (_connecting) ...[
               const SizedBox(height: 7),
               const SizedBox(
-                width: 18,
-                height: 18,
+                width: 17,
+                height: 17,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
                   color: orange,
@@ -1273,28 +880,227 @@ class _HomeScreenState extends State<HomeScreen> {
             ? 'CONNECTING...'
             : 'DISCONNECTED';
 
-    return Column(
-      children: [
-        Text(
-          text,
-          style: TextStyle(
-            color: color,
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 1.2,
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: color,
+        fontSize: 16,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 1.2,
+      ),
+    );
+  }
+
+  Widget _serverCard() {
+    return Expanded(
+      child: Container(
+        height: 90,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 14,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1E43),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
           ),
         ),
-        const SizedBox(height: 7),
-        Text(
-          _statusMessage,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: muted,
-            fontSize: 11,
-            height: 1.4,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              'Server',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Row(
+              children: [
+                Text('🇿🇦', style: TextStyle(fontSize: 25)),
+                SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Prime Server',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 17,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pingCard() {
+    return Expanded(
+      child: Container(
+        height: 90,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 14,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1E43),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
           ),
         ),
-      ],
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              'PING',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
+            const SizedBox(height: 10),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _ping,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _speedPanel() {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0B1E43),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: blue.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(17, 13, 17, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'LIVE SPEED',
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ),
+          Divider(
+            height: 1,
+            color: blue.withValues(alpha: 0.2),
+          ),
+          SizedBox(
+            height: 88,
+            child: Row(
+              children: [
+                Expanded(
+                  child: _speedItem(
+                    icon: Icons.arrow_downward_rounded,
+                    label: 'DOWNLOAD',
+                    value: _connected ? _download : '0 KB/s',
+                    color: cyan,
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 88,
+                  color: blue.withValues(alpha: 0.2),
+                ),
+                Expanded(
+                  child: _speedItem(
+                    icon: Icons.arrow_upward_rounded,
+                    label: 'UPLOAD',
+                    value: _connected ? _upload : '0 KB/s',
+                    color: green,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _speedItem({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.10),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icon,
+              color: color,
+              size: 25,
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 10,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1303,130 +1109,94 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       backgroundColor: navy,
       body: SafeArea(
-        child: RefreshIndicator(
-          color: cyan,
-          backgroundColor: panel,
-          onRefresh: () => _refreshSession(),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 15, 20, 28),
-            children: [
-              Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final availableHeight = constraints.maxHeight;
+
+            final circleSize =
+                (availableHeight * 0.29).clamp(150.0, 205.0);
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  const Spacer(),
-                  const Text(
-                    'PRIME NET ',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 21,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const Text(
-                    'VPN',
-                    style: TextStyle(
-                      color: blue,
-                      fontSize: 21,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const Spacer(),
-                  Container(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: blue.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: IconButton(
-                      onPressed: _openNotifications,
-                      icon: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          const Icon(
-                            Icons.notifications_rounded,
+                  SizedBox(
+                    height: 50,
+                    child: Row(
+                      children: [
+                        const Spacer(),
+                        const Text(
+                          'PRIME NET ',
+                          style: TextStyle(
                             color: Colors.white,
-                            size: 24,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.3,
                           ),
-                          if (_hasUnreadMessage)
-                            Positioned(
-                              right: -2,
-                              top: -2,
-                              child: Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: gold,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
+                        ),
+                        const Text(
+                          'VPN',
+                          style: TextStyle(
+                            color: blue,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const Spacer(),
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: blue.withValues(alpha: 0.35),
                             ),
-                        ],
+                          ),
+                          child: const SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Icon(
+                              Icons.notifications_rounded,
+                              color: Colors.white,
+                              size: 25,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  Center(
+                    child: _connectionButton(circleSize),
+                  ),
+
+                  _connectionStatus(),
+
+                  Row(
+                    children: [
+                      _serverCard(),
+                      const SizedBox(width: 12),
+                      _pingCard(),
+                    ],
+                  ),
+
+                  _speedPanel(),
+
+                  const Padding(
+                    padding: EdgeInsets.only(top: 5),
+                    child: Text(
+                      'CREATED BY - NELISEKA AND R.MUKHETHWA',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        letterSpacing: 0.3,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 48),
-              Center(
-                child: _connectionButton(),
-              ),
-              const SizedBox(height: 23),
-              _connectionStatus(),
-              const SizedBox(height: 32),
-              Row(
-                children: [
-                  _serverCard(),
-                  const SizedBox(width: 12),
-                  _pingCard(),
-                ],
-              ),
-              const SizedBox(height: 17),
-              _speedPanel(),
-              const SizedBox(height: 22),
-              _accountPanel(),
-              const SizedBox(height: 18),
-              SizedBox(
-                height: 48,
-                child: OutlinedButton.icon(
-                  onPressed: _contactSeller,
-                  icon: const Icon(
-                    Icons.support_agent_rounded,
-                    size: 20,
-                  ),
-                  label: const Text(
-                    'CONTACT SELLER',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: gold,
-                    side: BorderSide(
-                      color: gold.withValues(alpha: 0.5),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 28),
-              const Center(
-                child: Text(
-                  'CREATED BY - NELISEKA AND R.MUKHETHWA',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: muted,
-                    fontSize: 9,
-                    letterSpacing: 0.6,
-                  ),
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
