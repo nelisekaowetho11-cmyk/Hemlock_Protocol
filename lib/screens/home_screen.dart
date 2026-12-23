@@ -47,7 +47,6 @@ class _HomeScreenState extends State<HomeScreen> {
   String _connectionTime = '00:00:00';
   String _ping = '-- ms';
   String _customMessage = '';
-  String _lastError = '';
 
   Map<String, dynamic> _account = {};
   Map<String, dynamic> _config = {};
@@ -143,7 +142,6 @@ class _HomeScreenState extends State<HomeScreen> {
           setState(() {
             _connected = true;
             _connecting = false;
-            _lastError = '';
             _connectionStartedAt ??= DateTime.now();
           });
           _schedulePing();
@@ -197,8 +195,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showError(String message) {
     if (!mounted) return;
-
-    setState(() => _lastError = message);
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -272,7 +268,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _pingTimer?.cancel();
     _pingRunning = true;
 
-    setState(() => _ping = '-- ms');
+    if (mounted) {
+      setState(() => _ping = '-- ms');
+    }
 
     _pingTimer = Timer(
       const Duration(seconds: 2),
@@ -468,7 +466,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _normalizeUuid(String value) {
     final input = value.trim();
-
     final compact = input.replaceAll('-', '');
 
     if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
@@ -497,10 +494,12 @@ class _HomeScreenState extends State<HomeScreen> {
       return <String, String>{};
     }
 
-    var normalized = payload
-        .replaceAll('[CRLF]', '\r\n')
-        .replaceAll('[crlf]', '\r\n')
-        .replaceAll(r'\r\n', '\r\n')
+    final normalized = payload
+        .replaceAll(
+          RegExp(r'\[crlf\]', caseSensitive: false),
+          '\n',
+        )
+        .replaceAll(r'\r\n', '\n')
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n');
 
@@ -514,12 +513,10 @@ class _HomeScreenState extends State<HomeScreen> {
       throw Exception('The proxy payload is empty.');
     }
 
-    final requestLine = lines.first;
-
     final validRequestLine = RegExp(
       r'^CONNECT\s+\[host_port\]\s+HTTP/1\.[01]$',
       caseSensitive: false,
-    ).hasMatch(requestLine);
+    ).hasMatch(lines.first);
 
     if (!validRequestLine) {
       throw Exception(
@@ -787,8 +784,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final payload = _value(config, 'payload');
 
-    final headers = _parsePayloadHeaders(payload);
-
     if (payload.isNotEmpty &&
         protocol != 'VLESS' &&
         protocol != 'TROJAN') {
@@ -797,6 +792,8 @@ class _HomeScreenState extends State<HomeScreen> {
         'for VLESS and Trojan accounts.',
       );
     }
+
+    final headers = _parsePayloadHeaders(payload);
 
     final proxy = <String, dynamic>{
       'type': 'http',
@@ -854,11 +851,16 @@ class _HomeScreenState extends State<HomeScreen> {
     final outbounds = <Map<String, dynamic>>[];
 
     if (proxyEnabled) {
+      if (protocol != 'VLESS' && protocol != 'TROJAN') {
+        throw Exception(
+          'Proxy with custom payload is only supported '
+          'for VLESS and Trojan accounts.',
+        );
+      }
+
       final proxy = _buildProxyOutbound(config, protocol);
 
       outbounds.add(proxy);
-
-      // The VPN protocol connects through the HTTP proxy.
       outbound['detour'] = 'primenet-proxy';
     }
 
@@ -952,7 +954,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _connecting = true;
       _connected = false;
-      _lastError = '';
       _connectionStartedAt = null;
       _connectionTime = '00:00:00';
       _download = '0 KB/s';
