@@ -94,11 +94,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final prefs = await SharedPreferences.getInstance();
 
-      _deviceId =
-          prefs.getString('primenet_device_id') ?? '';
+      _deviceId = prefs.getString('primenet_device_id') ?? '';
 
-      _token =
-          prefs.getString('primenet_session_token') ??
+      _token = prefs.getString('primenet_session_token') ??
           prefs.getString('primenet_token') ??
           '';
 
@@ -117,9 +115,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (_deviceId.isEmpty || _token.isEmpty) {
-        if (mounted) {
-          setState(() => _loading = false);
-        }
+        if (mounted) setState(() => _loading = false);
         return;
       }
 
@@ -202,9 +198,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showError(String message) {
     if (!mounted) return;
 
-    setState(() {
-      _lastError = message;
-    });
+    setState(() => _lastError = message);
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -252,8 +246,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _formatDuration(Duration duration) {
     final h = duration.inHours.toString().padLeft(2, '0');
-    final m = (duration.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    final m =
+        (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final s =
+        (duration.inSeconds % 60).toString().padLeft(2, '0');
     return '$h:$m:$s';
   }
 
@@ -287,8 +283,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _measurePing() async {
     if (!mounted || !_connected) return;
 
-    final server = (_config['server'] ?? '').toString().trim();
-    final port = int.tryParse('${_config['port']}') ?? 0;
+    final server = _value(_config, 'server');
+    final port = int.tryParse(_value(_config, 'port')) ?? 0;
 
     if (server.isEmpty || port < 1 || port > 65535) {
       if (mounted) {
@@ -320,6 +316,7 @@ class _HomeScreenState extends State<HomeScreen> {
       });
     } catch (_) {
       if (!mounted) return;
+
       setState(() {
         _ping = '-- ms';
         _pingRunning = false;
@@ -416,7 +413,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final rawConfig = data['config'];
 
       if (rawConfig is! Map) {
-        throw Exception('Panel did not return a VPN configuration.');
+        throw Exception(
+          'Panel did not return a VPN configuration.',
+        );
       }
 
       final config = Map<String, dynamic>.from(rawConfig);
@@ -448,23 +447,149 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String _value(Map<String, dynamic> data, String key,
-      [String fallback = '']) {
+  String _value(
+    Map<String, dynamic> data,
+    String key, [
+    String fallback = '',
+  ]) {
     return (data[key] ?? fallback).toString().trim();
+  }
+
+  bool _enabled(dynamic value) {
+    if (value == true) return true;
+
+    final text = value?.toString().trim().toLowerCase() ?? '';
+
+    return text == 'true' ||
+        text == '1' ||
+        text == 'yes' ||
+        text == 'enabled';
+  }
+
+  String _normalizeUuid(String value) {
+    final input = value.trim();
+
+    final compact = input.replaceAll('-', '');
+
+    if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
+      throw Exception('Invalid VLESS/VMess UUID.');
+    }
+
+    return '${compact.substring(0, 8)}-'
+        '${compact.substring(8, 12)}-'
+        '${compact.substring(12, 16)}-'
+        '${compact.substring(16, 20)}-'
+        '${compact.substring(20, 32)}';
+  }
+
+  int _validatedPort(String value, String label) {
+    final port = int.tryParse(value);
+
+    if (port == null || port < 1 || port > 65535) {
+      throw Exception('Invalid $label port.');
+    }
+
+    return port;
+  }
+
+  Map<String, String> _parsePayloadHeaders(String payload) {
+    if (payload.trim().isEmpty) {
+      return <String, String>{};
+    }
+
+    var normalized = payload
+        .replaceAll('[CRLF]', '\r\n')
+        .replaceAll('[crlf]', '\r\n')
+        .replaceAll(r'\r\n', '\r\n')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
+
+    final lines = normalized
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+
+    if (lines.isEmpty) {
+      throw Exception('The proxy payload is empty.');
+    }
+
+    final requestLine = lines.first;
+
+    final validRequestLine = RegExp(
+      r'^CONNECT\s+\[host_port\]\s+HTTP/1\.[01]$',
+      caseSensitive: false,
+    ).hasMatch(requestLine);
+
+    if (!validRequestLine) {
+      throw Exception(
+        'Unsupported payload request line. '
+        'Use CONNECT [host_port] HTTP/1.1.',
+      );
+    }
+
+    final headers = <String, String>{};
+
+    for (final line in lines.skip(1)) {
+      final separator = line.indexOf(':');
+
+      if (separator <= 0) {
+        throw Exception('Invalid payload header: $line');
+      }
+
+      final name = line.substring(0, separator).trim();
+      final value = line.substring(separator + 1).trim();
+
+      if (name.isEmpty || value.isEmpty) {
+        throw Exception('Invalid payload header: $line');
+      }
+
+      if (!RegExp(r'^[!#$%&*+\-.^_`|~0-9A-Za-z]+$')
+          .hasMatch(name)) {
+        throw Exception('Invalid HTTP header name: $name');
+      }
+
+      if (value.contains('\r') || value.contains('\n')) {
+        throw Exception('Invalid HTTP header value: $name');
+      }
+
+      final lower = name.toLowerCase();
+
+      if (lower == 'content-length' ||
+          lower == 'transfer-encoding' ||
+          lower == 'connection' ||
+          lower == 'proxy-authorization') {
+        throw Exception('Unsupported payload header: $name');
+      }
+
+      headers[name] = value;
+    }
+
+    if (headers.isEmpty) {
+      throw Exception('The proxy payload has no HTTP headers.');
+    }
+
+    return headers;
   }
 
   Map<String, dynamic> _buildOutbound(
     Map<String, dynamic> config,
   ) {
-    final protocol =
-        _value(config, 'protocol').toUpperCase();
+    var protocol = _value(config, 'protocol').toUpperCase();
+
+    if (protocol == 'SS') {
+      protocol = 'SHADOWSOCKS';
+    }
 
     final server = _value(config, 'server');
-    final port = int.tryParse(_value(config, 'port')) ?? 0;
+    final port = _validatedPort(
+      _value(config, 'port'),
+      'VPN server',
+    );
     final secret = _value(config, 'secret');
 
-    if (server.isEmpty || port < 1 || port > 65535) {
-      throw Exception('Invalid target server or port.');
+    if (server.isEmpty) {
+      throw Exception('VPN server address is missing.');
     }
 
     if (secret.isEmpty) {
@@ -480,10 +605,12 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (protocol) {
       case 'VLESS':
         outbound['type'] = 'vless';
-        outbound['uuid'] = secret;
+        outbound['uuid'] = _normalizeUuid(secret);
 
         final flow = _value(config, 'flow');
-        if (flow.isNotEmpty) outbound['flow'] = flow;
+        if (flow.isNotEmpty) {
+          outbound['flow'] = flow;
+        }
         break;
 
       case 'TROJAN':
@@ -493,8 +620,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
       case 'VMESS':
         outbound['type'] = 'vmess';
-        outbound['uuid'] = secret;
-        outbound['security'] = _value(config, 'method', 'auto');
+        outbound['uuid'] = _normalizeUuid(secret);
+        outbound['security'] =
+            _value(config, 'method', 'auto');
         outbound['alter_id'] = 0;
         break;
 
@@ -506,14 +634,20 @@ class _HomeScreenState extends State<HomeScreen> {
         break;
 
       default:
-        throw Exception('Unsupported VPN protocol: $protocol');
+        throw Exception(
+          'Unsupported VPN protocol: $protocol',
+        );
     }
 
     final security =
         _value(config, 'security', 'none').toLowerCase();
 
     if (security == 'tls' || security == 'reality') {
-      final sni = _value(config, 'sni');
+      final sni = _value(
+        config,
+        'sni',
+        _value(config, 'server_name'),
+      );
 
       if (sni.isEmpty) {
         throw Exception('TLS server name is missing.');
@@ -525,6 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
       };
 
       final alpn = _value(config, 'alpn');
+
       if (alpn.isNotEmpty) {
         tls['alpn'] = alpn
             .split(',')
@@ -534,6 +669,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final fingerprint = _value(config, 'fingerprint');
+
       if (fingerprint.isNotEmpty) {
         tls['utls'] = {
           'enabled': true,
@@ -542,7 +678,12 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (security == 'reality') {
-        final publicKey = _value(config, 'public_key');
+        final publicKey = _value(
+          config,
+          'public_key',
+          _value(config, 'pbk'),
+        );
+
         if (publicKey.isEmpty) {
           throw Exception('Reality public key is missing.');
         }
@@ -550,13 +691,25 @@ class _HomeScreenState extends State<HomeScreen> {
         tls['reality'] = {
           'enabled': true,
           'public_key': publicKey,
-          'short_id': _value(config, 'short_id'),
+          'short_id': _value(
+            config,
+            'short_id',
+            _value(config, 'sid'),
+          ),
         };
       }
 
       outbound['tls'] = tls;
     } else if (security != 'none' && security.isNotEmpty) {
       throw Exception('Unsupported security type: $security');
+    }
+
+    if (protocol == 'TROJAN' &&
+        security != 'tls' &&
+        security != 'reality') {
+      throw Exception(
+        'Trojan requires TLS or Reality security.',
+      );
     }
 
     final transport =
@@ -568,11 +721,11 @@ class _HomeScreenState extends State<HomeScreen> {
       outbound['transport'] = {
         'type': 'ws',
         'path': _value(config, 'path', '/'),
-        if (host.isNotEmpty)
-          'headers': {'Host': host},
+        if (host.isNotEmpty) 'headers': {'Host': host},
       };
     } else if (transport == 'grpc') {
       final serviceName = _value(config, 'service_name');
+
       if (serviceName.isEmpty) {
         throw Exception('gRPC service name is missing.');
       }
@@ -588,11 +741,18 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_value(config, 'host').isNotEmpty)
           'host': _value(config, 'host'),
       };
+    } else if (transport == 'http' || transport == 'h2') {
+      outbound['transport'] = {
+        'type': 'http',
+        'path': _value(config, 'path', '/'),
+        if (_value(config, 'host').isNotEmpty)
+          'host': _value(config, 'host'),
+      };
     } else if (transport != 'tcp' && transport.isNotEmpty) {
       throw Exception('Unsupported transport: $transport');
     }
 
-    if (config['mux'] == true &&
+    if (_enabled(config['mux']) &&
         protocol != 'SHADOWSOCKS') {
       outbound['multiplex'] = {
         'enabled': true,
@@ -602,39 +762,103 @@ class _HomeScreenState extends State<HomeScreen> {
     return outbound;
   }
 
+  Map<String, dynamic> _buildProxyOutbound(
+    Map<String, dynamic> config,
+    String protocol,
+  ) {
+    final proxyAddress = _value(config, 'proxy_address');
+
+    if (proxyAddress.isEmpty) {
+      throw Exception('Proxy address is missing.');
+    }
+
+    final proxyUri = Uri.tryParse(
+      proxyAddress.contains('://')
+          ? proxyAddress
+          : 'http://$proxyAddress',
+    );
+
+    if (proxyUri == null ||
+        proxyUri.host.isEmpty ||
+        proxyUri.port < 1 ||
+        proxyUri.port > 65535) {
+      throw Exception('Invalid HTTP proxy address.');
+    }
+
+    final payload = _value(config, 'payload');
+
+    final headers = _parsePayloadHeaders(payload);
+
+    if (payload.isNotEmpty &&
+        protocol != 'VLESS' &&
+        protocol != 'TROJAN') {
+      throw Exception(
+        'Custom CONNECT payload is supported here '
+        'for VLESS and Trojan accounts.',
+      );
+    }
+
+    final proxy = <String, dynamic>{
+      'type': 'http',
+      'tag': 'primenet-proxy',
+      'server': proxyUri.host,
+      'server_port': proxyUri.port,
+    };
+
+    if (proxyUri.userInfo.isNotEmpty) {
+      final credentials = proxyUri.userInfo.split(':');
+
+      proxy['username'] =
+          Uri.decodeComponent(credentials.first);
+
+      if (credentials.length > 1) {
+        proxy['password'] =
+            Uri.decodeComponent(credentials.sublist(1).join(':'));
+      }
+    }
+
+    if (proxyUri.scheme.toLowerCase() == 'https') {
+      proxy['tls'] = {
+        'enabled': true,
+        'server_name': proxyUri.host,
+      };
+    } else if (proxyUri.scheme.toLowerCase() != 'http') {
+      throw Exception('Unsupported proxy scheme.');
+    }
+
+    if (headers.isNotEmpty) {
+      proxy['headers'] = headers;
+    }
+
+    return proxy;
+  }
+
   Map<String, dynamic> _buildConfiguration(
     Map<String, dynamic> config,
   ) {
     final outbound = _buildOutbound(config);
 
+    var protocol = _value(config, 'protocol').toUpperCase();
+    if (protocol == 'SS') protocol = 'SHADOWSOCKS';
+
+    final proxyEnabled = _enabled(config['proxy']);
+    final payload = _value(config, 'payload');
+
+    if (!proxyEnabled && payload.isNotEmpty) {
+      throw Exception(
+        'A payload was supplied but proxy is disabled. '
+        'Enable proxy in the panel or remove the payload.',
+      );
+    }
+
     final outbounds = <Map<String, dynamic>>[];
 
-    if (config['proxy'] == true) {
-      final proxyAddress = _value(config, 'proxy_address');
+    if (proxyEnabled) {
+      final proxy = _buildProxyOutbound(config, protocol);
 
-      if (proxyAddress.isEmpty) {
-        throw Exception('Proxy address is missing.');
-      }
+      outbounds.add(proxy);
 
-      final proxyUri = Uri.tryParse(
-        proxyAddress.contains('://')
-            ? proxyAddress
-            : 'http://$proxyAddress',
-      );
-
-      if (proxyUri == null ||
-          proxyUri.host.isEmpty ||
-          proxyUri.port < 1) {
-        throw Exception('Invalid HTTP proxy address.');
-      }
-
-      outbounds.add({
-        'type': 'http',
-        'tag': 'primenet-proxy',
-        'server': proxyUri.host,
-        'server_port': proxyUri.port,
-      });
-
+      // The VPN protocol connects through the HTTP proxy.
       outbound['detour'] = 'primenet-proxy';
     }
 
@@ -659,13 +883,15 @@ class _HomeScreenState extends State<HomeScreen> {
       'dns': {
         'servers': [
           {
+            'type': 'udp',
             'tag': 'remote-dns',
-            'address': '1.1.1.1',
+            'server': '1.1.1.1',
+            'server_port': 53,
             'detour': 'primenet',
           },
           {
+            'type': 'local',
             'tag': 'local-dns',
-            'address': 'local',
           },
         ],
         'final': 'remote-dns',
@@ -686,6 +912,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
       'outbounds': outbounds,
       'route': {
+        'rules': [
+          {
+            'protocol': 'dns',
+            'action': 'hijack-dns',
+          },
+        ],
         'auto_detect_interface': true,
         'final': 'primenet',
       },
@@ -705,8 +937,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    final status =
-        _value(_account, 'status').toLowerCase();
+    final status = _value(_account, 'status').toLowerCase();
 
     final canConnect =
         _account['can_connect'] == true ||
@@ -722,7 +953,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _connecting = true;
       _connected = false;
       _lastError = '';
-      _connectionStartedAt = DateTime.now();
+      _connectionStartedAt = null;
       _connectionTime = '00:00:00';
       _download = '0 KB/s';
       _upload = '0 KB/s';
@@ -756,7 +987,10 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _connected = connected;
         _connecting = false;
-        if (!connected) {
+
+        if (connected) {
+          _connectionStartedAt = DateTime.now();
+        } else {
           _connectionStartedAt = null;
           _connectionTime = '00:00:00';
         }
@@ -765,7 +999,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (connected) {
         _schedulePing();
       } else {
-        _showError('sing-box did not establish the connection.');
+        _showError(
+          'The VPN tunnel did not establish a connection.',
+        );
       }
     } catch (e) {
       _resetConnection();
@@ -945,8 +1181,10 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 10),
             Row(
               children: [
-                const Text('🇿🇦',
-                    style: TextStyle(fontSize: 25)),
+                const Text(
+                  '🇿🇦',
+                  style: TextStyle(fontSize: 25),
+                ),
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
@@ -1119,30 +1357,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _errorPanel() {
-    if (_lastError.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.red.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Colors.red.withValues(alpha: 0.35),
-        ),
-      ),
-      child: Text(
-        _lastError,
-        style: const TextStyle(
-          color: Colors.redAccent,
-          fontSize: 12,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1222,7 +1436,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   Center(child: _connectionButton(circleSize)),
                   SizedBox(height: height * 0.025),
                   _connectionStatus(),
-                  _errorPanel(),
                   SizedBox(height: height * 0.025),
                   Row(
                     children: [
