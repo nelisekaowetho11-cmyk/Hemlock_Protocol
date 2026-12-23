@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -39,6 +38,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _connected = false;
   bool _pingRunning = false;
   bool _hasUnreadMessage = false;
+  bool _refreshing = false;
+  bool _usingDirectLink = false;
 
   String _deviceId = '';
   String _token = '';
@@ -93,9 +94,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final prefs = await SharedPreferences.getInstance();
 
-      _deviceId = prefs.getString('primenet_device_id') ?? '';
+      _deviceId =
+          prefs.getString('primenet_device_id') ?? '';
 
-      _token = prefs.getString('primenet_session_token') ??
+      _token =
+          prefs.getString('primenet_session_token') ??
           prefs.getString('primenet_token') ??
           '';
 
@@ -114,14 +117,19 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (_deviceId.isEmpty || _token.isEmpty) {
-        if (mounted) setState(() => _loading = false);
+        if (mounted) {
+          setState(() => _loading = false);
+        }
         return;
       }
 
       await _refreshSession();
     } catch (e) {
       _showError('Initialization failed: $e');
-      if (mounted) setState(() => _loading = false);
+
+      if (mounted) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -144,6 +152,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _connecting = false;
             _connectionStartedAt ??= DateTime.now();
           });
+
           _schedulePing();
         } else if (name == 'connecting') {
           setState(() {
@@ -167,8 +176,10 @@ class _HomeScreenState extends State<HomeScreen> {
         final dynamic s = stats;
 
         setState(() {
-          _download = _formatSpeed(_number(s.downloadSpeed));
-          _upload = _formatSpeed(_number(s.uploadSpeed));
+          _download =
+              _formatSpeed(_number(s.downloadSpeed));
+          _upload =
+              _formatSpeed(_number(s.uploadSpeed));
         });
       },
       onError: (_) {},
@@ -231,12 +242,15 @@ class _HomeScreenState extends State<HomeScreen> {
     if (bytes < 1024) {
       return '${bytes.toStringAsFixed(0)} B/s';
     }
+
     if (bytes < 1048576) {
       return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
     }
+
     if (bytes < 1073741824) {
       return '${(bytes / 1048576).toStringAsFixed(1)} MB/s';
     }
+
     return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
   }
 
@@ -246,6 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (duration.inMinutes % 60).toString().padLeft(2, '0');
     final s =
         (duration.inSeconds % 60).toString().padLeft(2, '0');
+
     return '$h:$m:$s';
   }
 
@@ -279,10 +294,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _measurePing() async {
-    if (!mounted || !_connected) return;
+    if (!mounted || !_connected) {
+      _pingRunning = false;
+      return;
+    }
 
     final server = _value(_config, 'server');
-    final port = int.tryParse(_value(_config, 'port')) ?? 0;
+    final port =
+        int.tryParse(_value(_config, 'port')) ?? 0;
 
     if (server.isEmpty || port < 1 || port > 65535) {
       if (mounted) {
@@ -306,14 +325,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
       watch.stop();
 
-      if (!mounted || !_connected) return;
+      if (!mounted || !_connected) {
+        _pingRunning = false;
+        return;
+      }
 
       setState(() {
         _ping = '${watch.elapsedMilliseconds} ms';
         _pingRunning = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted) {
+        _pingRunning = false;
+        return;
+      }
 
       setState(() {
         _ping = '-- ms';
@@ -335,6 +360,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     for (final key in ['data', 'session', 'result']) {
       final nested = data[key];
+
       if (nested is Map) {
         final found = _findToken(nested);
         if (found.isNotEmpty) return found;
@@ -359,12 +385,15 @@ class _HomeScreenState extends State<HomeScreen> {
         HttpHeaders.acceptHeader,
         'application/json',
       );
+
       request.headers.set('X-Device-Id', _deviceId);
       request.headers.set('X-Device-Name', 'Android device');
+
       request.headers.set(
         'X-Device-Platform',
         Platform.operatingSystem,
       );
+
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Bearer $_token',
@@ -379,13 +408,22 @@ class _HomeScreenState extends State<HomeScreen> {
           .join()
           .timeout(const Duration(seconds: 25));
 
-      final decoded = jsonDecode(body);
+      Map<String, dynamic> data;
 
-      if (decoded is! Map) {
-        throw Exception('Invalid panel response.');
+      try {
+        final decoded = jsonDecode(body);
+
+        if (decoded is! Map) {
+          throw Exception('Invalid panel response.');
+        }
+
+        data = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        throw Exception(
+          'Panel returned an invalid response '
+          '(HTTP ${response.statusCode}).',
+        );
       }
-
-      final data = Map<String, dynamic>.from(decoded);
 
       if (response.statusCode < 200 ||
           response.statusCode >= 300) {
@@ -404,10 +442,24 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _refreshSession({bool silent = false}) async {
-    if (_deviceId.isEmpty || _token.isEmpty) return;
+    if (_deviceId.isEmpty ||
+        _token.isEmpty ||
+        _usingDirectLink ||
+        _refreshing) {
+      return;
+    }
+
+    _refreshing = true;
 
     try {
       final data = await _request('/api/client/session');
+
+      if (data['success'] == false) {
+        throw Exception(
+          data['message'] ?? 'Your session is not active.',
+        );
+      }
+
       final rawConfig = data['config'];
 
       if (rawConfig is! Map) {
@@ -442,6 +494,8 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() => _loading = false);
         _showError('Unable to load account: $e');
       }
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -456,7 +510,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _enabled(dynamic value) {
     if (value == true) return true;
 
-    final text = value?.toString().trim().toLowerCase() ?? '';
+    final text =
+        value?.toString().trim().toLowerCase() ?? '';
 
     return text == 'true' ||
         text == '1' ||
@@ -465,8 +520,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _normalizeUuid(String value) {
-    final input = value.trim();
-    final compact = input.replaceAll('-', '');
+    final compact = value.trim().replaceAll('-', '');
 
     if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
       throw Exception('Invalid VLESS/VMess UUID.');
@@ -487,6 +541,169 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return port;
+  }
+
+  // Converts a standard VLESS share link into panel-style
+  // configuration fields.
+  Map<String, dynamic> _parseVlessLink(String link) {
+    final uri = Uri.tryParse(link.trim());
+
+    if (uri == null ||
+        uri.scheme.toLowerCase() != 'vless') {
+      throw Exception('Please enter a valid VLESS link.');
+    }
+
+    if (uri.host.isEmpty || uri.userInfo.isEmpty) {
+      throw Exception('VLESS link is missing server details.');
+    }
+
+    final uuid = _normalizeUuid(
+      Uri.decodeComponent(uri.userInfo),
+    );
+
+    final port = uri.hasPort ? uri.port : 443;
+
+    if (port < 1 || port > 65535) {
+      throw Exception('Invalid VLESS server port.');
+    }
+
+    final query = uri.queryParameters;
+
+    final security =
+        (query['security'] ?? 'none').toLowerCase();
+
+    final transport =
+        (query['type'] ?? 'tcp').toLowerCase();
+
+    if (!['none', 'tls', 'reality'].contains(security)) {
+      throw Exception('Unsupported VLESS security: $security');
+    }
+
+    if (!['tcp', 'ws', 'grpc', 'httpupgrade', 'http', 'h2']
+        .contains(transport)) {
+      throw Exception('Unsupported VLESS transport: $transport');
+    }
+
+    final sni = query['sni'] ?? '';
+    final host = query['host'] ?? '';
+    final path = query['path'] ?? '/';
+    final fingerprint = query['fp'] ?? '';
+
+    if (security == 'tls' && sni.isEmpty) {
+      throw Exception('The VLESS TLS link has no SNI.');
+    }
+
+    final config = <String, dynamic>{
+      'protocol': 'VLESS',
+      'server': uri.host,
+      'port': port.toString(),
+      'secret': uuid,
+      'security': security,
+      'transport': transport,
+      'sni': sni,
+      'host': host,
+      'path': path,
+      'fingerprint': fingerprint,
+      'flow': query['flow'] ?? '',
+      'proxy': false,
+      'payload': '',
+      'mux': false,
+      'allow_insecure': _enabled(query['allowInsecure']),
+    };
+
+    if (security == 'reality') {
+      config['public_key'] = query['pbk'] ?? '';
+      config['short_id'] = query['sid'] ?? '';
+    }
+
+    return config;
+  }
+
+  Future<void> _showImportVlessDialog() async {
+    final controller = TextEditingController();
+
+    final link = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: panel,
+          title: const Text(
+            'Import VLESS link',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: TextField(
+            controller: controller,
+            maxLines: 5,
+            minLines: 3,
+            style: const TextStyle(color: Colors.white),
+            decoration: InputDecoration(
+              hintText: 'Paste your vless:// link here',
+              hintStyle: const TextStyle(color: muted),
+              enabledBorder: OutlineInputBorder(
+                borderSide: BorderSide(
+                  color: blue.withValues(alpha: 0.5),
+                ),
+              ),
+              focusedBorder: const OutlineInputBorder(
+                borderSide: BorderSide(color: cyan),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text(
+                'CANCEL',
+                style: TextStyle(color: muted),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: blue,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                Navigator.pop(
+                  dialogContext,
+                  controller.text.trim(),
+                );
+              },
+              child: const Text('IMPORT'),
+            ),
+          ],
+        );
+      },
+    );
+
+    controller.dispose();
+
+    if (link == null || link.trim().isEmpty) return;
+
+    try {
+      final config = _parseVlessLink(link);
+
+      if (_connected || _connecting) {
+        await _disconnect();
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _config = config;
+        _account = {
+          'status': 'Active',
+          'account_name': 'Imported VLESS',
+        };
+        _usingDirectLink = true;
+        _loading = false;
+        _customMessage = '';
+        _hasUnreadMessage = false;
+      });
+
+      _showError('VLESS link imported successfully.');
+    } catch (e) {
+      _showError('Import failed: $e');
+    }
   }
 
   Map<String, String> _parsePayloadHeaders(String payload) {
@@ -541,7 +758,7 @@ class _HomeScreenState extends State<HomeScreen> {
         throw Exception('Invalid payload header: $line');
       }
 
-      if (!RegExp(r'^[!#$%&*+\-.^_`|~0-9A-Za-z]+$')
+      if (!RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
           .hasMatch(name)) {
         throw Exception('Invalid HTTP header name: $name');
       }
@@ -560,10 +777,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       headers[name] = value;
-    }
-
-    if (headers.isEmpty) {
-      throw Exception('The proxy payload has no HTTP headers.');
     }
 
     return headers;
@@ -631,9 +844,7 @@ class _HomeScreenState extends State<HomeScreen> {
         break;
 
       default:
-        throw Exception(
-          'Unsupported VPN protocol: $protocol',
-        );
+        throw Exception('Unsupported VPN protocol: $protocol');
     }
 
     final security =
@@ -674,6 +885,10 @@ class _HomeScreenState extends State<HomeScreen> {
         };
       }
 
+      if (_enabled(config['allow_insecure'])) {
+        tls['insecure'] = true;
+      }
+
       if (security == 'reality') {
         final publicKey = _value(
           config,
@@ -704,9 +919,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (protocol == 'TROJAN' &&
         security != 'tls' &&
         security != 'reality') {
-      throw Exception(
-        'Trojan requires TLS or Reality security.',
-      );
+      throw Exception('Trojan requires TLS or Reality security.');
     }
 
     final transport =
@@ -809,8 +1022,9 @@ class _HomeScreenState extends State<HomeScreen> {
           Uri.decodeComponent(credentials.first);
 
       if (credentials.length > 1) {
-        proxy['password'] =
-            Uri.decodeComponent(credentials.sublist(1).join(':'));
+        proxy['password'] = Uri.decodeComponent(
+          credentials.sublist(1).join(':'),
+        );
       }
     }
 
@@ -942,6 +1156,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final status = _value(_account, 'status').toLowerCase();
 
     final canConnect =
+        _usingDirectLink ||
         _account['can_connect'] == true ||
         status == 'active' ||
         status == 'enabled';
@@ -1226,7 +1441,7 @@ class _HomeScreenState extends State<HomeScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Text(
-              'PING',
+              'SERVER TCP',
               style: TextStyle(color: muted, fontSize: 15),
             ),
             const SizedBox(height: 10),
@@ -1396,6 +1611,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                         const Spacer(),
+                        IconButton(
+                          tooltip: 'Import VLESS link',
+                          onPressed: _showImportVlessDialog,
+                          icon: const Icon(
+                            Icons.link_rounded,
+                            color: cyan,
+                            size: 25,
+                          ),
+                        ),
                         Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
@@ -1420,7 +1644,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                     child: Container(
                                       width: 8,
                                       height: 8,
-                                      decoration: const BoxDecoration(
+                                      decoration:
+                                          const BoxDecoration(
                                         color: orange,
                                         shape: BoxShape.circle,
                                       ),
@@ -1434,7 +1659,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   SizedBox(height: height * 0.055),
-                  Center(child: _connectionButton(circleSize)),
+                  Center(
+                    child: _connectionButton(circleSize),
+                  ),
                   SizedBox(height: height * 0.025),
                   _connectionStatus(),
                   SizedBox(height: height * 0.025),
