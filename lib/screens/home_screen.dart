@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -22,8 +23,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color green = Color(0xFF00D99A);
   static const Color orange = Color(0xFFFFA52E);
 
-  static const String panelUrl =
-      'https://primenet-vpn.onrender.com';
+  static const String panelUrl = 'https://primenet-vpn.onrender.com';
 
   Timer? _refreshTimer;
   Timer? _clockTimer;
@@ -39,7 +39,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pingRunning = false;
   bool _hasUnreadMessage = false;
   bool _refreshing = false;
-  bool _usingDirectLink = false;
 
   String _deviceId = '';
   String _token = '';
@@ -91,44 +90,35 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       _listenToVpn();
-
-      final prefs = await SharedPreferences.getInstance();
-
-      _deviceId =
-          prefs.getString('primenet_device_id') ?? '';
-
-      _token =
-          prefs.getString('primenet_session_token') ??
-          prefs.getString('primenet_token') ??
-          '';
-
-      if (_token.isEmpty) {
-        final activation =
-            prefs.getString('primenet_trial_activation');
-
-        if (activation != null && activation.isNotEmpty) {
-          try {
-            final decoded = jsonDecode(activation);
-            if (decoded is Map) {
-              _token = _findToken(decoded);
-            }
-          } catch (_) {}
-        }
-      }
-
-      if (_deviceId.isEmpty || _token.isEmpty) {
-        if (mounted) {
-          setState(() => _loading = false);
-        }
-        return;
-      }
-
       await _refreshSession();
     } catch (e) {
-      _showError('Initialization failed: $e');
-
       if (mounted) {
         setState(() => _loading = false);
+        _showError('Initialization failed: $e');
+      }
+    }
+  }
+
+  Future<void> _loadCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    _deviceId = prefs.getString('primenet_device_id') ?? '';
+
+    _token = prefs.getString('primenet_session_token') ??
+        prefs.getString('primenet_token') ??
+        '';
+
+    if (_token.isEmpty) {
+      final activation =
+          prefs.getString('primenet_trial_activation');
+
+      if (activation != null && activation.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(activation);
+          if (decoded is Map) {
+            _token = _findToken(decoded);
+          }
+        } catch (_) {}
       }
     }
   }
@@ -152,7 +142,6 @@ class _HomeScreenState extends State<HomeScreen> {
             _connecting = false;
             _connectionStartedAt ??= DateTime.now();
           });
-
           _schedulePing();
         } else if (name == 'connecting') {
           setState(() {
@@ -176,10 +165,8 @@ class _HomeScreenState extends State<HomeScreen> {
         final dynamic s = stats;
 
         setState(() {
-          _download =
-              _formatSpeed(_number(s.downloadSpeed));
-          _upload =
-              _formatSpeed(_number(s.uploadSpeed));
+          _download = _formatSpeed(_number(s.downloadSpeed));
+          _upload = _formatSpeed(_number(s.uploadSpeed));
         });
       },
       onError: (_) {},
@@ -242,15 +229,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (bytes < 1024) {
       return '${bytes.toStringAsFixed(0)} B/s';
     }
-
     if (bytes < 1048576) {
       return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
     }
-
     if (bytes < 1073741824) {
       return '${(bytes / 1048576).toStringAsFixed(1)} MB/s';
     }
-
     return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
   }
 
@@ -260,7 +244,6 @@ class _HomeScreenState extends State<HomeScreen> {
         (duration.inMinutes % 60).toString().padLeft(2, '0');
     final s =
         (duration.inSeconds % 60).toString().padLeft(2, '0');
-
     return '$h:$m:$s';
   }
 
@@ -300,8 +283,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final server = _value(_config, 'server');
-    final port =
-        int.tryParse(_value(_config, 'port')) ?? 0;
+    final port = int.tryParse(_value(_config, 'port')) ?? 0;
 
     if (server.isEmpty || port < 1 || port > 65535) {
       if (mounted) {
@@ -372,41 +354,38 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<Map<String, dynamic>> _request(String path) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
+      ..connectionTimeout = const Duration(seconds: 15);
 
     try {
       final uri = Uri.parse('$panelUrl$path');
 
       final request = await client.getUrl(uri).timeout(
-        const Duration(seconds: 25),
+        const Duration(seconds: 20),
       );
 
       request.headers.set(
         HttpHeaders.acceptHeader,
         'application/json',
       );
-
       request.headers.set('X-Device-Id', _deviceId);
       request.headers.set('X-Device-Name', 'Android device');
-
       request.headers.set(
         'X-Device-Platform',
         Platform.operatingSystem,
       );
-
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Bearer $_token',
       );
 
       final response = await request.close().timeout(
-        const Duration(seconds: 25),
+        const Duration(seconds: 20),
       );
 
       final body = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 20));
 
       Map<String, dynamic> data;
 
@@ -442,16 +421,26 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _refreshSession({bool silent = false}) async {
-    if (_deviceId.isEmpty ||
-        _token.isEmpty ||
-        _usingDirectLink ||
-        _refreshing) {
-      return;
-    }
+    if (_refreshing) return;
 
     _refreshing = true;
 
     try {
+      // Reload credentials every time. This allows Home to detect
+      // a trial code activated from Settings while Home is open.
+      await _loadCredentials();
+
+      if (_deviceId.isEmpty || _token.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _config = {};
+            _account = {};
+          });
+        }
+        return;
+      }
+
       final data = await _request('/api/client/session');
 
       if (data['success'] == false) {
@@ -541,169 +530,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return port;
-  }
-
-  // Converts a standard VLESS share link into panel-style
-  // configuration fields.
-  Map<String, dynamic> _parseVlessLink(String link) {
-    final uri = Uri.tryParse(link.trim());
-
-    if (uri == null ||
-        uri.scheme.toLowerCase() != 'vless') {
-      throw Exception('Please enter a valid VLESS link.');
-    }
-
-    if (uri.host.isEmpty || uri.userInfo.isEmpty) {
-      throw Exception('VLESS link is missing server details.');
-    }
-
-    final uuid = _normalizeUuid(
-      Uri.decodeComponent(uri.userInfo),
-    );
-
-    final port = uri.hasPort ? uri.port : 443;
-
-    if (port < 1 || port > 65535) {
-      throw Exception('Invalid VLESS server port.');
-    }
-
-    final query = uri.queryParameters;
-
-    final security =
-        (query['security'] ?? 'none').toLowerCase();
-
-    final transport =
-        (query['type'] ?? 'tcp').toLowerCase();
-
-    if (!['none', 'tls', 'reality'].contains(security)) {
-      throw Exception('Unsupported VLESS security: $security');
-    }
-
-    if (!['tcp', 'ws', 'grpc', 'httpupgrade', 'http', 'h2']
-        .contains(transport)) {
-      throw Exception('Unsupported VLESS transport: $transport');
-    }
-
-    final sni = query['sni'] ?? '';
-    final host = query['host'] ?? '';
-    final path = query['path'] ?? '/';
-    final fingerprint = query['fp'] ?? '';
-
-    if (security == 'tls' && sni.isEmpty) {
-      throw Exception('The VLESS TLS link has no SNI.');
-    }
-
-    final config = <String, dynamic>{
-      'protocol': 'VLESS',
-      'server': uri.host,
-      'port': port.toString(),
-      'secret': uuid,
-      'security': security,
-      'transport': transport,
-      'sni': sni,
-      'host': host,
-      'path': path,
-      'fingerprint': fingerprint,
-      'flow': query['flow'] ?? '',
-      'proxy': false,
-      'payload': '',
-      'mux': false,
-      'allow_insecure': _enabled(query['allowInsecure']),
-    };
-
-    if (security == 'reality') {
-      config['public_key'] = query['pbk'] ?? '';
-      config['short_id'] = query['sid'] ?? '';
-    }
-
-    return config;
-  }
-
-  Future<void> _showImportVlessDialog() async {
-    final controller = TextEditingController();
-
-    final link = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: panel,
-          title: const Text(
-            'Import VLESS link',
-            style: TextStyle(color: Colors.white),
-          ),
-          content: TextField(
-            controller: controller,
-            maxLines: 5,
-            minLines: 3,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              hintText: 'Paste your vless:// link here',
-              hintStyle: const TextStyle(color: muted),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(
-                  color: blue.withValues(alpha: 0.5),
-                ),
-              ),
-              focusedBorder: const OutlineInputBorder(
-                borderSide: BorderSide(color: cyan),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text(
-                'CANCEL',
-                style: TextStyle(color: muted),
-              ),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: blue,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () {
-                Navigator.pop(
-                  dialogContext,
-                  controller.text.trim(),
-                );
-              },
-              child: const Text('IMPORT'),
-            ),
-          ],
-        );
-      },
-    );
-
-    controller.dispose();
-
-    if (link == null || link.trim().isEmpty) return;
-
-    try {
-      final config = _parseVlessLink(link);
-
-      if (_connected || _connecting) {
-        await _disconnect();
-      }
-
-      if (!mounted) return;
-
-      setState(() {
-        _config = config;
-        _account = {
-          'status': 'Active',
-          'account_name': 'Imported VLESS',
-        };
-        _usingDirectLink = true;
-        _loading = false;
-        _customMessage = '';
-        _hasUnreadMessage = false;
-      });
-
-      _showError('VLESS link imported successfully.');
-    } catch (e) {
-      _showError('Import failed: $e');
-    }
   }
 
   Map<String, String> _parsePayloadHeaders(String payload) {
@@ -851,6 +677,17 @@ class _HomeScreenState extends State<HomeScreen> {
         _value(config, 'security', 'none').toLowerCase();
 
     if (security == 'tls' || security == 'reality') {
+      if (protocol == 'SHADOWSOCKS') {
+        throw Exception(
+          'TLS/Reality settings are not supported '
+          'for this Shadowsocks configuration.',
+        );
+      }
+
+      if (security == 'reality' && protocol != 'VLESS') {
+        throw Exception('Reality is supported only for VLESS.');
+      }
+
       final sni = _value(
         config,
         'sni',
@@ -919,7 +756,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (protocol == 'TROJAN' &&
         security != 'tls' &&
         security != 'reality') {
-      throw Exception('Trojan requires TLS or Reality security.');
+      throw Exception('Trojan requires TLS security.');
     }
 
     final transport =
@@ -1093,8 +930,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return {
       'log': {
-        'level': 'info',
-        'timestamp': true,
+        'level': 'warn',
+        'timestamp': false,
       },
       'dns': {
         'servers': [
@@ -1155,9 +992,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final status = _value(_account, 'status').toLowerCase();
 
-    final canConnect =
-        _usingDirectLink ||
-        _account['can_connect'] == true ||
+    final canConnect = _account['can_connect'] == true ||
         status == 'active' ||
         status == 'enabled';
 
@@ -1395,19 +1230,16 @@ class _HomeScreenState extends State<HomeScreen> {
               style: TextStyle(color: muted, fontSize: 15),
             ),
             const SizedBox(height: 10),
-            Row(
+            const Row(
               children: [
-                const Text(
-                  '🇿🇦',
-                  style: TextStyle(fontSize: 25),
-                ),
-                const SizedBox(width: 9),
+                Text('🇿🇦', style: TextStyle(fontSize: 25)),
+                SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    _value(_config, 'server', 'Prime Server'),
+                    'PRIME SERVER',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
                       fontSize: 15,
@@ -1611,15 +1443,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                         const Spacer(),
-                        IconButton(
-                          tooltip: 'Import VLESS link',
-                          onPressed: _showImportVlessDialog,
-                          icon: const Icon(
-                            Icons.link_rounded,
-                            color: cyan,
-                            size: 25,
-                          ),
-                        ),
                         Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
