@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -41,7 +40,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pingRunning = false;
   bool _hasUnreadMessage = false;
   bool _refreshing = false;
-  bool _usingCachedSession = false;
 
   String _deviceId = '';
   String _token = '';
@@ -92,8 +90,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       _listenToVpn();
 
-      // Load saved credentials and cached account before contacting
-      // the panel. A temporary panel timeout must not erase them.
       await _loadCredentials();
       await _loadCachedSession();
 
@@ -123,6 +119,10 @@ class _HomeScreenState extends State<HomeScreen> {
         '';
 
     if (_token.isEmpty) {
+      _token = prefs.getString(_cachedTokenKey) ?? '';
+    }
+
+    if (_token.isEmpty) {
       final activation =
           prefs.getString('primenet_trial_activation');
 
@@ -137,8 +137,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // Keep a recovered token in the normal session preference.
-    // Do not delete the original activation data.
     if (_token.isNotEmpty) {
       await prefs.setString('primenet_session_token', _token);
     }
@@ -154,8 +152,6 @@ class _HomeScreenState extends State<HomeScreen> {
             prefs.getString('primenet_token') ??
             '');
 
-    // Only discard a cache when it belongs to a different known
-    // account token. A missing token must not erase saved activation.
     if (cachedToken != null &&
         cachedToken.isNotEmpty &&
         currentToken.isNotEmpty &&
@@ -177,10 +173,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (normalized == null) return;
 
-      final profile = normalized['profile'];
       final config = normalized['config'];
 
-      if (profile is! Map || config is! Map) return;
+      if (config is! Map) return;
+
+      final profile = normalized['profile'];
+
+      if (profile is! Map) return;
 
       final message =
           (profile['custom_message'] ?? profile['note'] ?? '')
@@ -196,10 +195,8 @@ class _HomeScreenState extends State<HomeScreen> {
         _config = Map<String, dynamic>.from(config);
         _customMessage = message;
         _hasUnreadMessage = message.isNotEmpty && !read;
-        _usingCachedSession = true;
       });
     } catch (_) {
-      // Keep activation credentials even if the cache is malformed.
       await prefs.remove(_cachedSessionKey);
     }
   }
@@ -597,8 +594,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // Support older session responses where the configuration
-    // itself was returned as the server object.
     final type = (server['type'] ?? '').toString().toLowerCase();
 
     if (const {
@@ -634,7 +629,6 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     dynamic rawProfile = data['profile'];
 
-    // Keep compatibility with older panel response formats.
     if (rawProfile is! Map) {
       rawProfile = {
         'status': data['status'] ?? '',
@@ -670,7 +664,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // Some older responses return the server/config directly.
     if (server == null) {
       final oldConfig = data['config'];
 
@@ -770,9 +763,6 @@ class _HomeScreenState extends State<HomeScreen> {
     Map<String, dynamic> normalized, {
     required bool cached,
   }) async {
-    final profile =
-        Map<String, dynamic>.from(normalized['profile'] as Map);
-
     final config =
         Map<String, dynamic>.from(normalized['config'] as Map);
 
@@ -791,7 +781,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _config = config;
       _customMessage = message;
       _hasUnreadMessage = message.isNotEmpty && !read;
-      _usingCachedSession = cached;
       _loading = false;
     });
   }
@@ -826,9 +815,6 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) {
           setState(() => _loading = false);
         }
-
-        // A cached session is not deleted just because credentials
-        // could not be recovered during this refresh.
         return;
       }
 
@@ -873,14 +859,9 @@ class _HomeScreenState extends State<HomeScreen> {
       await _saveCachedSession(normalized);
       await _applySession(normalized, cached: false);
     } on _SessionRejectedException catch (e) {
-      // Never delete the trial activation, token or cache here.
-      // A failed session check is not the same as a new activation.
       if (_hasUsableCachedSession()) {
         if (mounted) {
-          setState(() {
-            _usingCachedSession = true;
-            _loading = false;
-          });
+          setState(() => _loading = false);
         }
       } else if (!silent) {
         if (mounted) setState(() => _loading = false);
@@ -889,14 +870,9 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() => _loading = false);
       }
     } catch (e) {
-      // Render/network timeout: retain the saved account and use its
-      // last valid configuration rather than forcing activation.
       if (_hasUsableCachedSession()) {
         if (mounted) {
-          setState(() {
-            _usingCachedSession = true;
-            _loading = false;
-          });
+          setState(() => _loading = false);
         }
       } else if (mounted) {
         setState(() => _loading = false);
@@ -959,9 +935,6 @@ class _HomeScreenState extends State<HomeScreen> {
       throw Exception('Panel VPN server port is invalid.');
     }
 
-    // Read credentials from the sing-box outbound fields. Do not
-    // impose an extra UUID-format check here; the sing-box engine
-    // performs its own protocol validation.
     if (type == 'vless' || type == 'vmess') {
       final uuid = (outbound['uuid'] ??
               outbound['id'] ??
@@ -1044,17 +1017,14 @@ class _HomeScreenState extends State<HomeScreen> {
           outbound['tag'] = tag;
         }
 
-        // The canonical main outbound comes from server['outbound'].
         if (tag == mainTag) continue;
 
-        // Keep optional proxy or other panel outbounds.
         if (seenTags.add(tag)) {
           result.add(outbound);
         }
       }
     }
 
-    // Include the selected VPN account exactly once.
     result.add(mainOutbound);
 
     result.add({
@@ -1067,7 +1037,6 @@ class _HomeScreenState extends State<HomeScreen> {
       'tag': 'block',
     });
 
-    // Every detour must refer to an outbound that exists.
     final availableTags = result
         .map((item) => (item['tag'] ?? '').toString())
         .toSet();
@@ -1196,15 +1165,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       return normalized;
     } catch (e) {
-      // Use the last successfully saved active session if Render
-      // cannot be reached. Do not erase credentials or activation.
       if (_hasUsableCachedSession()) {
-        if (mounted) {
-          setState(() {
-            _usingCachedSession = true;
-          });
-        }
-
         return _account;
       }
 
