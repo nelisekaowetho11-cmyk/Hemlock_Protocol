@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -23,7 +24,6 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color orange = Color(0xFFFFA52E);
 
   static const String panelUrl = 'https://primenet-vpn.onrender.com';
-
   static const String _cachedSessionKey = 'primenet_cached_session';
   static const String _cachedTokenKey = 'primenet_cached_token';
 
@@ -522,12 +522,42 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final outbound = Map<String, dynamic>.from(rawOutbound);
 
+    // The panel can provide proxy + VPN outbounds on the server,
+    // or provide the list at the top level of the session response.
+    dynamic rawOutbounds =
+        server['outbounds'] ?? data['outbounds'];
+
+    final suppliedOutbounds = <Map<String, dynamic>>[];
+
+    if (rawOutbounds is List) {
+      for (final item in rawOutbounds) {
+        if (item is Map) {
+          suppliedOutbounds.add(
+            Map<String, dynamic>.from(item),
+          );
+        }
+      }
+    }
+
+    // Ensure the main VPN outbound is always included.
+    final mainTag =
+        (outbound['tag'] ?? 'primenet').toString();
+
+    final hasMain = suppliedOutbounds.any(
+      (item) => (item['tag'] ?? '').toString() == mainTag,
+    );
+
+    if (!hasMain) {
+      suppliedOutbounds.add(outbound);
+    }
+
     final config = <String, dynamic>{
       'server': server['address'] ?? outbound['server'] ?? '',
       'port': server['port'] ?? outbound['server_port'] ?? '',
       'protocol': server['protocol'] ?? outbound['type'] ?? '',
       'outbound': outbound,
-      'tag': server['tag'] ?? outbound['tag'] ?? 'primenet',
+      'outbounds': suppliedOutbounds,
+      'tag': mainTag,
       'can_connect': canConnect,
     };
 
@@ -697,65 +727,142 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     final supplied = config['outbound'];
 
-    if (supplied is Map) {
-      final outbound = Map<String, dynamic>.from(supplied);
-
-      if ((outbound['tag'] ?? '').toString().isEmpty) {
-        outbound['tag'] = 'primenet';
-      }
-
-      final type = (outbound['type'] ?? '').toString();
-
-      if (![
-        'vless',
-        'vmess',
-        'trojan',
-        'shadowsocks',
-      ].contains(type)) {
-        throw Exception('Unsupported panel outbound type: $type');
-      }
-
-      if ((outbound['server'] ?? '').toString().isEmpty) {
-        throw Exception('Panel VPN server address is missing.');
-      }
-
-      final port = int.tryParse(
-        (outbound['server_port'] ?? '').toString(),
+    if (supplied is! Map) {
+      throw Exception(
+        'The panel did not provide a VPN outbound configuration.',
       );
-
-      if (port == null || port < 1 || port > 65535) {
-        throw Exception('Panel VPN server port is invalid.');
-      }
-
-      if (type == 'vless' || type == 'vmess') {
-        final uuid = (outbound['uuid'] ?? '').toString();
-        final compact = uuid.replaceAll('-', '');
-
-        if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
-          throw Exception('Panel returned an invalid UUID.');
-        }
-      }
-
-      if (type == 'trojan' &&
-          (outbound['password'] ?? '').toString().isEmpty) {
-        throw Exception('Panel returned missing Trojan credentials.');
-      }
-
-      if (type == 'shadowsocks') {
-        if ((outbound['method'] ?? '').toString().isEmpty ||
-            (outbound['password'] ?? '').toString().isEmpty) {
-          throw Exception(
-            'Panel returned incomplete Shadowsocks credentials.',
-          );
-        }
-      }
-
-      return outbound;
     }
 
-    throw Exception(
-      'The panel did not provide a sing-box outbound configuration.',
+    final outbound = Map<String, dynamic>.from(supplied);
+
+    if ((outbound['tag'] ?? '').toString().isEmpty) {
+      outbound['tag'] = 'primenet';
+    }
+
+    final type = (outbound['type'] ?? '').toString();
+
+    if (![
+      'vless',
+      'vmess',
+      'trojan',
+      'shadowsocks',
+    ].contains(type)) {
+      throw Exception('Unsupported panel outbound type: $type');
+    }
+
+    if ((outbound['server'] ?? '').toString().isEmpty) {
+      throw Exception('Panel VPN server address is missing.');
+    }
+
+    final port = int.tryParse(
+      (outbound['server_port'] ?? '').toString(),
     );
+
+    if (port == null || port < 1 || port > 65535) {
+      throw Exception('Panel VPN server port is invalid.');
+    }
+
+    if (type == 'vless' || type == 'vmess') {
+      final uuid = (outbound['uuid'] ?? '').toString();
+      final compact = uuid.replaceAll('-', '');
+
+      if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
+        throw Exception('Panel returned an invalid UUID.');
+      }
+    }
+
+    if (type == 'trojan' &&
+        (outbound['password'] ?? '').toString().isEmpty) {
+      throw Exception('Panel returned missing Trojan credentials.');
+    }
+
+    if (type == 'shadowsocks') {
+      if ((outbound['method'] ?? '').toString().isEmpty ||
+          (outbound['password'] ?? '').toString().isEmpty) {
+        throw Exception(
+          'Panel returned incomplete Shadowsocks credentials.',
+        );
+      }
+    }
+
+    return outbound;
+  }
+
+  List<Map<String, dynamic>> _buildOutbounds(
+    Map<String, dynamic> config,
+    Map<String, dynamic> mainOutbound,
+  ) {
+    final result = <Map<String, dynamic>>[];
+    final seenTags = <String>{};
+
+    final raw = config['outbounds'];
+
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is! Map) continue;
+
+        final outbound = Map<String, dynamic>.from(item);
+        final type = (outbound['type'] ?? '').toString();
+
+        if (type.isEmpty) continue;
+
+        // Direct and block are added below to avoid duplicate tags.
+        if (type == 'direct' || type == 'block') continue;
+
+        var tag = (outbound['tag'] ?? '').toString().trim();
+
+        if (tag.isEmpty) {
+          tag = type == 'http' || type == 'socks'
+              ? 'prime-proxy'
+              : 'primenet';
+          outbound['tag'] = tag;
+        }
+
+        if (seenTags.contains(tag)) {
+          // The explicit main VPN outbound takes priority.
+          if (tag == (mainOutbound['tag'] ?? 'primenet').toString()) {
+            result.removeWhere(
+              (existing) =>
+                  (existing['tag'] ?? '').toString() == tag,
+            );
+            result.add(mainOutbound);
+          }
+          continue;
+        }
+
+        seenTags.add(tag);
+        result.add(outbound);
+      }
+    }
+
+    final mainTag =
+        (mainOutbound['tag'] ?? 'primenet').toString();
+
+    // Ensure the main VPN outbound is present and is the trusted
+    // version supplied in the dedicated outbound field.
+    result.removeWhere(
+      (item) => (item['tag'] ?? '').toString() == mainTag,
+    );
+    result.add(mainOutbound);
+
+    // These are the only two automatically-added local outbounds.
+    result.removeWhere(
+      (item) =>
+          (item['tag'] ?? '').toString() == 'direct' ||
+          (item['tag'] ?? '').toString() == 'block',
+    );
+
+    result.add({
+      'type': 'direct',
+      'tag': 'direct',
+    });
+
+    result.add({
+      'type': 'block',
+      'tag': 'block',
+    });
+
+    return result;
   }
 
   Map<String, dynamic> _buildConfiguration(
@@ -764,17 +871,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final outbound = _buildOutbound(config);
     final tag = (outbound['tag'] ?? 'primenet').toString();
 
-    final outbounds = <Map<String, dynamic>>[
-      outbound,
-      {
-        'type': 'direct',
-        'tag': 'direct',
-      },
-      {
-        'type': 'block',
-        'tag': 'block',
-      },
-    ];
+    final outbounds = _buildOutbounds(config, outbound);
 
     return {
       'log': {
@@ -876,6 +973,20 @@ class _HomeScreenState extends State<HomeScreen> {
           normalized['can_connect'] != true) {
         throw const _SessionRejectedException(
           'Your account is not permitted to connect.',
+        );
+      }
+
+      final latestProfile = normalized['profile'];
+      if (latestProfile is! Map) {
+        throw Exception('The panel returned an invalid account profile.');
+      }
+
+      final latestStatus =
+          (latestProfile['status'] ?? '').toString().toLowerCase();
+
+      if (latestStatus != 'active' && latestStatus != 'enabled') {
+        throw const _SessionRejectedException(
+          'Your account is not active.',
         );
       }
 
