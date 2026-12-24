@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -25,10 +24,16 @@ class _UsageScreenState extends State<UsageScreen> {
   static const String baseUrl =
       'https://primenet-vpn.onrender.com';
 
+  static const String _cacheKey = 'primenet_cached_usage_profile';
+  static const String _cacheTimeKey = 'primenet_cached_usage_time';
+  static const String _cacheDeviceKey = 'primenet_cached_usage_device';
+  static const Duration _refreshInterval = Duration(seconds: 60);
+
   Map<String, dynamic>? account;
 
   bool loading = true;
   bool activating = false;
+  bool _refreshing = false;
 
   String? errorMessage;
   String? deviceId;
@@ -39,10 +44,11 @@ class _UsageScreenState extends State<UsageScreen> {
   @override
   void initState() {
     super.initState();
-    refreshUsage();
+    _loadCachedUsage();
+    refreshUsage(showLoader: true);
 
     refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
+      _refreshInterval,
       (_) => refreshUsage(showLoader: false),
     );
   }
@@ -69,6 +75,7 @@ class _UsageScreenState extends State<UsageScreen> {
       'session_token',
     ]) {
       final token = value[key]?.toString().trim();
+
       if (token != null && token.isNotEmpty) {
         return token;
       }
@@ -79,8 +86,11 @@ class _UsageScreenState extends State<UsageScreen> {
       'account',
       'user',
       'client',
+      'session',
+      'result',
     ]) {
       final found = _findToken(value[key]);
+
       if (found != null) return found;
     }
 
@@ -114,12 +124,80 @@ class _UsageScreenState extends State<UsageScreen> {
             'primenet_session_token',
             token,
           );
+
           return token;
         }
       } catch (_) {}
     }
 
     return null;
+  }
+
+  Future<void> _loadCachedUsage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      final id =
+          prefs.getString('primenet_device_id') ?? '';
+
+      if (id.isEmpty) return;
+
+      final cachedDevice =
+          prefs.getString(_cacheDeviceKey);
+
+      if (cachedDevice != id) {
+        await _clearUsageCache(prefs);
+        return;
+      }
+
+      final saved = prefs.getString(_cacheKey);
+
+      if (saved == null || saved.isEmpty) return;
+
+      final decoded = jsonDecode(saved);
+      final profile = _asMap(decoded);
+
+      if (profile == null) return;
+
+      if (!mounted) return;
+
+      setState(() {
+        account = profile;
+        deviceId = id;
+        loading = false;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveUsageCache(
+    SharedPreferences prefs,
+    Map<String, dynamic> profile,
+    String id,
+  ) async {
+    try {
+      await prefs.setString(
+        _cacheKey,
+        jsonEncode(profile),
+      );
+
+      await prefs.setInt(
+        _cacheTimeKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+
+      await prefs.setString(
+        _cacheDeviceKey,
+        id,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _clearUsageCache(
+    SharedPreferences prefs,
+  ) async {
+    await prefs.remove(_cacheKey);
+    await prefs.remove(_cacheTimeKey);
+    await prefs.remove(_cacheDeviceKey);
   }
 
   Future<Map<String, dynamic>> _request(
@@ -148,6 +226,11 @@ class _UsageScreenState extends State<UsageScreen> {
         'application/json',
       );
 
+      request.headers.set(
+        'X-Device-Platform',
+        'Android',
+      );
+
       if (token != null && token.isNotEmpty) {
         request.headers.set(
           HttpHeaders.authorizationHeader,
@@ -156,7 +239,10 @@ class _UsageScreenState extends State<UsageScreen> {
       }
 
       if (id != null && id.isNotEmpty) {
-        request.headers.set('X-Device-Id', id);
+        request.headers.set(
+          'X-Device-Id',
+          id,
+        );
       }
 
       if (body != null) {
@@ -194,10 +280,13 @@ class _UsageScreenState extends State<UsageScreen> {
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           result['success'] == false) {
-        throw Exception(
-          result['message']?.toString() ??
-              result['error']?.toString() ??
-              'Request failed (${response.statusCode}).',
+        final message =
+            result['message']?.toString() ??
+            result['error']?.toString() ??
+            'Request failed (${response.statusCode}).';
+
+        throw HttpException(
+          '$message [HTTP ${response.statusCode}]',
         );
       }
 
@@ -211,12 +300,14 @@ class _UsageScreenState extends State<UsageScreen> {
     Map<String, dynamic> result,
   ) {
     final direct = _asMap(result['profile']);
+
     if (direct != null) return direct;
 
     final data = _asMap(result['data']);
 
     if (data != null) {
       final nested = _asMap(data['profile']);
+
       if (nested != null) return nested;
 
       if (data.containsKey('traffic_used_bytes') ||
@@ -232,6 +323,7 @@ class _UsageScreenState extends State<UsageScreen> {
       'client',
     ]) {
       final map = _asMap(result[key]);
+
       if (map != null) return map;
     }
 
@@ -259,10 +351,40 @@ class _UsageScreenState extends State<UsageScreen> {
     return null;
   }
 
+  bool _isAccountBlocked(Map<String, dynamic> profile) {
+    final status = profile['status']
+        ?.toString()
+        .trim()
+        .toLowerCase();
+
+    final canConnect = profile['can_connect'];
+
+    if (canConnect == false) return true;
+
+    if (status != null &&
+        [
+          'inactive',
+          'disabled',
+          'revoked',
+          'expired',
+          'quota_reached',
+          'killed',
+          'blocked',
+        ].contains(status)) {
+      return true;
+    }
+
+    return false;
+  }
+
   Future<void> refreshUsage({
     bool showLoader = true,
   }) async {
-    if (showLoader && mounted) {
+    if (_refreshing) return;
+
+    _refreshing = true;
+
+    if (showLoader && mounted && account == null) {
       setState(() {
         loading = true;
         errorMessage = null;
@@ -282,19 +404,21 @@ class _UsageScreenState extends State<UsageScreen> {
       }
 
       deviceId = id;
-      sessionToken = await _loadToken(prefs);
 
-      if (sessionToken == null ||
-          sessionToken!.isEmpty) {
+      final token = await _loadToken(prefs);
+
+      if (token == null || token.isEmpty) {
         throw Exception(
           'No panel session found. Activate your account first.',
         );
       }
 
+      sessionToken = token;
+
       final result = await _request(
         'GET',
         '/api/client/session',
-        token: sessionToken,
+        token: token,
         id: id,
       );
 
@@ -304,6 +428,47 @@ class _UsageScreenState extends State<UsageScreen> {
         throw Exception(
           'The panel did not return account information.',
         );
+      }
+
+      if (_isAccountBlocked(profile)) {
+        await _clearUsageCache(prefs);
+
+        await prefs.remove('primenet_session_token');
+        await prefs.remove('primenet_token');
+        await prefs.setBool(
+          'primenet_trial_activated',
+          false,
+        );
+
+        if (!mounted) return;
+
+        setState(() {
+          account = profile;
+          errorMessage =
+              'This account is inactive, expired, or has reached its data limit.';
+          loading = false;
+        });
+
+        return;
+      }
+
+      await _saveUsageCache(
+        prefs,
+        profile,
+        id,
+      );
+
+      final returnedToken = _findToken(result);
+
+      if (returnedToken != null &&
+          returnedToken.isNotEmpty &&
+          returnedToken != token) {
+        await prefs.setString(
+          'primenet_session_token',
+          returnedToken,
+        );
+
+        sessionToken = returnedToken;
       }
 
       if (!mounted) return;
@@ -316,12 +481,43 @@ class _UsageScreenState extends State<UsageScreen> {
     } catch (error) {
       if (!mounted) return;
 
-      setState(() {
-        errorMessage = error
-            .toString()
-            .replaceFirst('Exception: ', '');
-        loading = false;
-      });
+      final message = error
+          .toString()
+          .replaceFirst('Exception: ', '');
+
+      final invalidSession =
+          message.contains('HTTP 401') ||
+          message.contains('HTTP 403');
+
+      if (invalidSession) {
+        final prefs = await SharedPreferences.getInstance();
+
+        await _clearUsageCache(prefs);
+
+        await prefs.remove('primenet_session_token');
+        await prefs.remove('primenet_token');
+
+        await prefs.setBool(
+          'primenet_trial_activated',
+          false,
+        );
+
+        if (!mounted) return;
+
+        setState(() {
+          account = null;
+          errorMessage =
+              'Your PrimeNet session is invalid or expired. Activate your account again.';
+          loading = false;
+        });
+      } else {
+        setState(() {
+          errorMessage = message;
+          loading = false;
+        });
+      }
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -348,7 +544,9 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (!mounted) return;
 
-    setState(() => activating = true);
+    setState(() {
+      activating = true;
+    });
 
     try {
       final result = await _request(
@@ -361,6 +559,15 @@ class _UsageScreenState extends State<UsageScreen> {
         id: id,
       );
 
+      final returnedToken = _findToken(result);
+
+      if (returnedToken == null ||
+          returnedToken.isEmpty) {
+        throw Exception(
+          'The panel did not return a session token.',
+        );
+      }
+
       await prefs.setString(
         'primenet_trial_code',
         cleanCode,
@@ -371,21 +578,22 @@ class _UsageScreenState extends State<UsageScreen> {
         jsonEncode(result),
       );
 
+      await prefs.setString(
+        'primenet_session_token',
+        returnedToken,
+      );
+
+      await prefs.remove('primenet_token');
+
       await prefs.setBool(
         'primenet_trial_activated',
         true,
       );
 
-      final returnedToken = _findToken(result);
+      await _clearUsageCache(prefs);
 
-      if (returnedToken != null) {
-        await prefs.setString(
-          'primenet_session_token',
-          returnedToken,
-        );
-
-        sessionToken = returnedToken;
-      }
+      sessionToken = returnedToken;
+      deviceId = id;
 
       if (!mounted) return;
 
@@ -407,7 +615,9 @@ class _UsageScreenState extends State<UsageScreen> {
       );
     } finally {
       if (mounted) {
-        setState(() => activating = false);
+        setState(() {
+          activating = false;
+        });
       }
     }
   }
@@ -432,6 +642,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
   int _bytes(dynamic value) {
     if (value is num) return value.toInt();
+
     if (value == null) return 0;
 
     final text = value.toString().trim().toUpperCase();
@@ -593,11 +804,13 @@ class _UsageScreenState extends State<UsageScreen> {
                 backgroundColor: usageBlue,
                 foregroundColor: Colors.white,
               ),
-              onPressed: () {
-                final code = controller.text.trim();
-                Navigator.pop(dialogContext);
-                activateTrial(code);
-              },
+              onPressed: activating
+                  ? null
+                  : () {
+                      final code = controller.text.trim();
+                      Navigator.pop(dialogContext);
+                      activateTrial(code);
+                    },
               child: const Text('ACTIVATE'),
             ),
           ],
@@ -661,7 +874,7 @@ class _UsageScreenState extends State<UsageScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                if (loading)
+                if (loading && !hasAccount)
                   const SizedBox(
                     width: 25,
                     height: 25,
