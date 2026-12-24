@@ -25,6 +25,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const String panelUrl = 'https://primenet-vpn.onrender.com';
 
+  static const String _cachedSessionKey = 'primenet_cached_session';
+  static const String _cachedTokenKey = 'primenet_cached_token';
+
   Timer? _refreshTimer;
   Timer? _clockTimer;
   Timer? _pingTimer;
@@ -39,6 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pingRunning = false;
   bool _hasUnreadMessage = false;
   bool _refreshing = false;
+  bool _sessionRejected = false;
 
   String _deviceId = '';
   String _token = '';
@@ -64,8 +68,9 @@ class _HomeScreenState extends State<HomeScreen> {
       (_) => _updateConnectionClock(),
     );
 
+    // Revalidate periodically so revoked accounts are disconnected.
     _refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
+      const Duration(seconds: 60),
       (_) => _refreshSession(silent: true),
     );
   }
@@ -75,11 +80,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshTimer?.cancel();
     _clockTimer?.cancel();
     _pingTimer?.cancel();
-
     _statusSubscription?.cancel();
     _statsSubscription?.cancel();
     _stateSubscription?.cancel();
-
     super.dispose();
   }
 
@@ -90,6 +93,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       _listenToVpn();
+
+      // Cached information is shown immediately, but connection still
+      // requires a successful server-side session validation.
+      await _loadCachedSession();
       await _refreshSession();
     } catch (e) {
       if (mounted) {
@@ -120,6 +127,58 @@ class _HomeScreenState extends State<HomeScreen> {
           }
         } catch (_) {}
       }
+    }
+  }
+
+  Future<void> _loadCachedSession() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    final cachedToken = prefs.getString(_cachedTokenKey);
+    final currentToken = prefs.getString('primenet_session_token') ??
+        prefs.getString('primenet_token') ??
+        '';
+
+    if (currentToken.isNotEmpty &&
+        cachedToken != null &&
+        cachedToken != currentToken) {
+      await prefs.remove(_cachedSessionKey);
+      await prefs.remove(_cachedTokenKey);
+      return;
+    }
+
+    final raw = prefs.getString(_cachedSessionKey);
+    if (raw == null || raw.isEmpty) return;
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+
+      final data = Map<String, dynamic>.from(decoded);
+      final normalized = _normalizeSession(data);
+
+      if (normalized == null) return;
+
+      final profile = normalized['profile'];
+      final config = normalized['config'];
+
+      if (profile is! Map || config is! Map) return;
+
+      final message =
+          (profile['custom_message'] ?? profile['note'] ?? '')
+              .toString();
+
+      final read = prefs.getBool('primenet_message_read') ?? false;
+
+      if (!mounted) return;
+
+      setState(() {
+        _account = normalized;
+        _config = Map<String, dynamic>.from(config);
+        _customMessage = message;
+        _hasUnreadMessage = message.isNotEmpty && !read;
+      });
+    } catch (_) {
+      await prefs.remove(_cachedSessionKey);
     }
   }
 
@@ -340,7 +399,14 @@ class _HomeScreenState extends State<HomeScreen> {
       return direct.toString();
     }
 
-    for (final key in ['data', 'session', 'result']) {
+    for (final key in [
+      'data',
+      'session',
+      'result',
+      'account',
+      'user',
+      'client',
+    ]) {
       final nested = data[key];
 
       if (nested is Map) {
@@ -398,15 +464,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
         data = Map<String, dynamic>.from(decoded);
       } catch (_) {
-        throw Exception(
+        throw HttpException(
           'Panel returned an invalid response '
           '(HTTP ${response.statusCode}).',
         );
       }
 
+      if (response.statusCode == 401 ||
+          response.statusCode == 403) {
+        throw _SessionRejectedException(
+          (data['message'] ??
+                  data['error'] ??
+                  data['code'] ??
+                  'Your account session is no longer valid.')
+              .toString(),
+        );
+      }
+
       if (response.statusCode < 200 ||
           response.statusCode >= 300) {
-        throw Exception(
+        throw HttpException(
           (data['message'] ??
                   data['error'] ??
                   'Panel request failed.')
@@ -420,14 +497,108 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Map<String, dynamic>? _normalizeSession(
+    Map<String, dynamic> data,
+  ) {
+    final rawProfile = data['profile'];
+
+    if (rawProfile is! Map) return null;
+
+    final profile = Map<String, dynamic>.from(rawProfile);
+
+    final status =
+        (profile['status'] ?? '').toString().toLowerCase();
+
+    final canConnect = profile['can_connect'] == true ||
+        status == 'active' ||
+        status == 'enabled';
+
+    final servers = data['servers'];
+    if (servers is! List || servers.isEmpty) return null;
+
+    final first = servers.first;
+    if (first is! Map) return null;
+
+    final server = Map<String, dynamic>.from(first);
+    final rawOutbound = server['outbound'];
+
+    if (rawOutbound is! Map) return null;
+
+    final outbound = Map<String, dynamic>.from(rawOutbound);
+
+    final config = <String, dynamic>{
+      'server': server['address'] ?? outbound['server'] ?? '',
+      'port': server['port'] ?? outbound['server_port'] ?? '',
+      'protocol': server['protocol'] ?? outbound['type'] ?? '',
+      'outbound': outbound,
+      'tag': server['tag'] ?? outbound['tag'] ?? 'primenet',
+      'can_connect': canConnect,
+    };
+
+    return {
+      ...data,
+      'profile': profile,
+      'config': config,
+      'status': status,
+      'can_connect': canConnect,
+      'custom_message':
+          profile['custom_message'] ?? profile['note'] ?? '',
+    };
+  }
+
+  Future<void> _saveCachedSession(
+    Map<String, dynamic> data,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      _cachedSessionKey,
+      jsonEncode(data),
+    );
+
+    await prefs.setString(_cachedTokenKey, _token);
+  }
+
+  Future<void> _clearRejectedSession() async {
+    _sessionRejected = true;
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.remove('primenet_session_token');
+    await prefs.remove('primenet_token');
+    await prefs.remove('primenet_trial_activation');
+    await prefs.remove('primenet_trial_activated');
+    await prefs.remove(_cachedSessionKey);
+    await prefs.remove(_cachedTokenKey);
+
+    _token = '';
+
+    try {
+      if (SingBox.instance.isConnected) {
+        await SingBox.instance.disconnect();
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    setState(() {
+      _account = {};
+      _config = {};
+      _customMessage = '';
+      _hasUnreadMessage = false;
+      _loading = false;
+    });
+
+    _resetConnection();
+    _showError('Your account session is no longer active. Activate a valid account.');
+  }
+
   Future<void> _refreshSession({bool silent = false}) async {
     if (_refreshing) return;
 
     _refreshing = true;
 
     try {
-      // Reload credentials every time. This allows Home to detect
-      // a trial code activated from Settings while Home is open.
       await _loadCredentials();
 
       if (_deviceId.isEmpty || _token.isEmpty) {
@@ -444,38 +615,61 @@ class _HomeScreenState extends State<HomeScreen> {
       final data = await _request('/api/client/session');
 
       if (data['success'] == false) {
-        throw Exception(
-          data['message'] ?? 'Your session is not active.',
+        throw _SessionRejectedException(
+          (data['error'] ?? 'Your session is not active.').toString(),
         );
       }
 
-      final rawConfig = data['config'];
+      final normalized = _normalizeSession(data);
 
-      if (rawConfig is! Map) {
+      if (normalized == null) {
         throw Exception(
-          'Panel did not return a VPN configuration.',
+          'The panel did not return a usable VPN server configuration.',
         );
       }
 
-      final config = Map<String, dynamic>.from(rawConfig);
+      final profile =
+          Map<String, dynamic>.from(normalized['profile'] as Map);
+
+      final config =
+          Map<String, dynamic>.from(normalized['config'] as Map);
+
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      final canConnect = normalized['can_connect'] == true;
+
+      if (!canConnect || status == 'quota_reached') {
+        if (SingBox.instance.isConnected) {
+          await SingBox.instance.disconnect();
+        }
+
+        _resetConnection();
+      }
+
       final prefs = await SharedPreferences.getInstance();
 
-      final message =
-          (data['custom_message'] ?? '').toString();
+      final message = (normalized['custom_message'] ?? '').toString();
 
       final messageRead =
           prefs.getBool('primenet_message_read') ?? false;
 
+      await _saveCachedSession(normalized);
+
       if (!mounted) return;
+
+      _sessionRejected = false;
 
       setState(() {
         _config = config;
-        _account = data;
+        _account = normalized;
         _customMessage = message;
         _hasUnreadMessage =
             message.isNotEmpty && !messageRead;
         _loading = false;
       });
+    } on _SessionRejectedException {
+      await _clearRejectedSession();
     } catch (e) {
       if (!mounted) return;
 
@@ -508,20 +702,6 @@ class _HomeScreenState extends State<HomeScreen> {
         text == 'enabled';
   }
 
-  String _normalizeUuid(String value) {
-    final compact = value.trim().replaceAll('-', '');
-
-    if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
-      throw Exception('Invalid VLESS/VMess UUID.');
-    }
-
-    return '${compact.substring(0, 8)}-'
-        '${compact.substring(8, 12)}-'
-        '${compact.substring(12, 16)}-'
-        '${compact.substring(16, 20)}-'
-        '${compact.substring(20, 32)}';
-  }
-
   int _validatedPort(String value, String label) {
     final port = int.tryParse(value);
 
@@ -532,392 +712,78 @@ class _HomeScreenState extends State<HomeScreen> {
     return port;
   }
 
-  Map<String, String> _parsePayloadHeaders(String payload) {
-    if (payload.trim().isEmpty) {
-      return <String, String>{};
-    }
-
-    final normalized = payload
-        .replaceAll(
-          RegExp(r'\[crlf\]', caseSensitive: false),
-          '\n',
-        )
-        .replaceAll(r'\r\n', '\n')
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n');
-
-    final lines = normalized
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .toList();
-
-    if (lines.isEmpty) {
-      throw Exception('The proxy payload is empty.');
-    }
-
-    final validRequestLine = RegExp(
-      r'^CONNECT\s+\[host_port\]\s+HTTP/1\.[01]$',
-      caseSensitive: false,
-    ).hasMatch(lines.first);
-
-    if (!validRequestLine) {
-      throw Exception(
-        'Unsupported payload request line. '
-        'Use CONNECT [host_port] HTTP/1.1.',
-      );
-    }
-
-    final headers = <String, String>{};
-
-    for (final line in lines.skip(1)) {
-      final separator = line.indexOf(':');
-
-      if (separator <= 0) {
-        throw Exception('Invalid payload header: $line');
-      }
-
-      final name = line.substring(0, separator).trim();
-      final value = line.substring(separator + 1).trim();
-
-      if (name.isEmpty || value.isEmpty) {
-        throw Exception('Invalid payload header: $line');
-      }
-
-      if (!RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-          .hasMatch(name)) {
-        throw Exception('Invalid HTTP header name: $name');
-      }
-
-      if (value.contains('\r') || value.contains('\n')) {
-        throw Exception('Invalid HTTP header value: $name');
-      }
-
-      final lower = name.toLowerCase();
-
-      if (lower == 'content-length' ||
-          lower == 'transfer-encoding' ||
-          lower == 'connection' ||
-          lower == 'proxy-authorization') {
-        throw Exception('Unsupported payload header: $name');
-      }
-
-      headers[name] = value;
-    }
-
-    return headers;
-  }
-
   Map<String, dynamic> _buildOutbound(
     Map<String, dynamic> config,
   ) {
-    var protocol = _value(config, 'protocol').toUpperCase();
+    final supplied = config['outbound'];
 
-    if (protocol == 'SS') {
-      protocol = 'SHADOWSOCKS';
-    }
+    if (supplied is Map) {
+      final outbound = Map<String, dynamic>.from(supplied);
 
-    final server = _value(config, 'server');
-    final port = _validatedPort(
-      _value(config, 'port'),
-      'VPN server',
-    );
-    final secret = _value(config, 'secret');
-
-    if (server.isEmpty) {
-      throw Exception('VPN server address is missing.');
-    }
-
-    if (secret.isEmpty) {
-      throw Exception('VPN credentials are missing.');
-    }
-
-    final outbound = <String, dynamic>{
-      'tag': 'primenet',
-      'server': server,
-      'server_port': port,
-    };
-
-    switch (protocol) {
-      case 'VLESS':
-        outbound['type'] = 'vless';
-        outbound['uuid'] = _normalizeUuid(secret);
-
-        final flow = _value(config, 'flow');
-        if (flow.isNotEmpty) {
-          outbound['flow'] = flow;
-        }
-        break;
-
-      case 'TROJAN':
-        outbound['type'] = 'trojan';
-        outbound['password'] = secret;
-        break;
-
-      case 'VMESS':
-        outbound['type'] = 'vmess';
-        outbound['uuid'] = _normalizeUuid(secret);
-        outbound['security'] =
-            _value(config, 'method', 'auto');
-        outbound['alter_id'] = 0;
-        break;
-
-      case 'SHADOWSOCKS':
-        outbound['type'] = 'shadowsocks';
-        outbound['method'] =
-            _value(config, 'method', 'aes-128-gcm');
-        outbound['password'] = secret;
-        break;
-
-      default:
-        throw Exception('Unsupported VPN protocol: $protocol');
-    }
-
-    final security =
-        _value(config, 'security', 'none').toLowerCase();
-
-    if (security == 'tls' || security == 'reality') {
-      if (protocol == 'SHADOWSOCKS') {
-        throw Exception(
-          'TLS/Reality settings are not supported '
-          'for this Shadowsocks configuration.',
-        );
+      if ((outbound['tag'] ?? '').toString().isEmpty) {
+        outbound['tag'] = 'primenet';
       }
 
-      if (security == 'reality' && protocol != 'VLESS') {
-        throw Exception('Reality is supported only for VLESS.');
+      final type = (outbound['type'] ?? '').toString();
+
+      if (![
+        'vless',
+        'vmess',
+        'trojan',
+        'shadowsocks',
+      ].contains(type)) {
+        throw Exception('Unsupported panel outbound type: $type');
       }
 
-      final sni = _value(
-        config,
-        'sni',
-        _value(config, 'server_name'),
+      if ((outbound['server'] ?? '').toString().isEmpty) {
+        throw Exception('Panel VPN server address is missing.');
+      }
+
+      final port = int.tryParse(
+        (outbound['server_port'] ?? '').toString(),
       );
 
-      if (sni.isEmpty) {
-        throw Exception('TLS server name is missing.');
+      if (port == null || port < 1 || port > 65535) {
+        throw Exception('Panel VPN server port is invalid.');
       }
 
-      final tls = <String, dynamic>{
-        'enabled': true,
-        'server_name': sni,
-      };
+      if (type == 'vless' || type == 'vmess') {
+        final uuid = (outbound['uuid'] ?? '').toString();
+        final compact = uuid.replaceAll('-', '');
 
-      final alpn = _value(config, 'alpn');
-
-      if (alpn.isNotEmpty) {
-        tls['alpn'] = alpn
-            .split(',')
-            .map((item) => item.trim())
-            .where((item) => item.isNotEmpty)
-            .toList();
-      }
-
-      final fingerprint = _value(config, 'fingerprint');
-
-      if (fingerprint.isNotEmpty) {
-        tls['utls'] = {
-          'enabled': true,
-          'fingerprint': fingerprint,
-        };
-      }
-
-      if (_enabled(config['allow_insecure'])) {
-        tls['insecure'] = true;
-      }
-
-      if (security == 'reality') {
-        final publicKey = _value(
-          config,
-          'public_key',
-          _value(config, 'pbk'),
-        );
-
-        if (publicKey.isEmpty) {
-          throw Exception('Reality public key is missing.');
+        if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(compact)) {
+          throw Exception('Panel returned an invalid UUID.');
         }
-
-        tls['reality'] = {
-          'enabled': true,
-          'public_key': publicKey,
-          'short_id': _value(
-            config,
-            'short_id',
-            _value(config, 'sid'),
-          ),
-        };
       }
 
-      outbound['tls'] = tls;
-    } else if (security != 'none' && security.isNotEmpty) {
-      throw Exception('Unsupported security type: $security');
-    }
-
-    if (protocol == 'TROJAN' &&
-        security != 'tls' &&
-        security != 'reality') {
-      throw Exception('Trojan requires TLS security.');
-    }
-
-    final transport =
-        _value(config, 'transport', 'tcp').toLowerCase();
-
-    if (transport == 'ws') {
-      final host = _value(config, 'host');
-
-      outbound['transport'] = {
-        'type': 'ws',
-        'path': _value(config, 'path', '/'),
-        if (host.isNotEmpty) 'headers': {'Host': host},
-      };
-    } else if (transport == 'grpc') {
-      final serviceName = _value(config, 'service_name');
-
-      if (serviceName.isEmpty) {
-        throw Exception('gRPC service name is missing.');
+      if (type == 'trojan' &&
+          (outbound['password'] ?? '').toString().isEmpty) {
+        throw Exception('Panel returned missing Trojan credentials.');
       }
 
-      outbound['transport'] = {
-        'type': 'grpc',
-        'service_name': serviceName,
-      };
-    } else if (transport == 'httpupgrade') {
-      outbound['transport'] = {
-        'type': 'httpupgrade',
-        'path': _value(config, 'path', '/'),
-        if (_value(config, 'host').isNotEmpty)
-          'host': _value(config, 'host'),
-      };
-    } else if (transport == 'http' || transport == 'h2') {
-      outbound['transport'] = {
-        'type': 'http',
-        'path': _value(config, 'path', '/'),
-        if (_value(config, 'host').isNotEmpty)
-          'host': _value(config, 'host'),
-      };
-    } else if (transport != 'tcp' && transport.isNotEmpty) {
-      throw Exception('Unsupported transport: $transport');
+      if (type == 'shadowsocks') {
+        if ((outbound['method'] ?? '').toString().isEmpty ||
+            (outbound['password'] ?? '').toString().isEmpty) {
+          throw Exception('Panel returned incomplete Shadowsocks credentials.');
+        }
+      }
+
+      return outbound;
     }
 
-    if (_enabled(config['mux']) &&
-        protocol != 'SHADOWSOCKS') {
-      outbound['multiplex'] = {
-        'enabled': true,
-      };
-    }
-
-    return outbound;
-  }
-
-  Map<String, dynamic> _buildProxyOutbound(
-    Map<String, dynamic> config,
-    String protocol,
-  ) {
-    final proxyAddress = _value(config, 'proxy_address');
-
-    if (proxyAddress.isEmpty) {
-      throw Exception('Proxy address is missing.');
-    }
-
-    final proxyUri = Uri.tryParse(
-      proxyAddress.contains('://')
-          ? proxyAddress
-          : 'http://$proxyAddress',
+    throw Exception(
+      'The panel did not provide a sing-box outbound configuration.',
     );
-
-    if (proxyUri == null ||
-        proxyUri.host.isEmpty ||
-        proxyUri.port < 1 ||
-        proxyUri.port > 65535) {
-      throw Exception('Invalid HTTP proxy address.');
-    }
-
-    final payload = _value(config, 'payload');
-
-    if (payload.isNotEmpty &&
-        protocol != 'VLESS' &&
-        protocol != 'TROJAN') {
-      throw Exception(
-        'Custom CONNECT payload is supported here '
-        'for VLESS and Trojan accounts.',
-      );
-    }
-
-    final headers = _parsePayloadHeaders(payload);
-
-    final proxy = <String, dynamic>{
-      'type': 'http',
-      'tag': 'primenet-proxy',
-      'server': proxyUri.host,
-      'server_port': proxyUri.port,
-    };
-
-    if (proxyUri.userInfo.isNotEmpty) {
-      final credentials = proxyUri.userInfo.split(':');
-
-      proxy['username'] =
-          Uri.decodeComponent(credentials.first);
-
-      if (credentials.length > 1) {
-        proxy['password'] = Uri.decodeComponent(
-          credentials.sublist(1).join(':'),
-        );
-      }
-    }
-
-    if (proxyUri.scheme.toLowerCase() == 'https') {
-      proxy['tls'] = {
-        'enabled': true,
-        'server_name': proxyUri.host,
-      };
-    } else if (proxyUri.scheme.toLowerCase() != 'http') {
-      throw Exception('Unsupported proxy scheme.');
-    }
-
-    if (headers.isNotEmpty) {
-      proxy['headers'] = headers;
-    }
-
-    return proxy;
   }
 
   Map<String, dynamic> _buildConfiguration(
     Map<String, dynamic> config,
   ) {
     final outbound = _buildOutbound(config);
+    final tag = (outbound['tag'] ?? 'primenet').toString();
 
-    var protocol = _value(config, 'protocol').toUpperCase();
-    if (protocol == 'SS') protocol = 'SHADOWSOCKS';
-
-    final proxyEnabled = _enabled(config['proxy']);
-    final payload = _value(config, 'payload');
-
-    if (!proxyEnabled && payload.isNotEmpty) {
-      throw Exception(
-        'A payload was supplied but proxy is disabled. '
-        'Enable proxy in the panel or remove the payload.',
-      );
-    }
-
-    final outbounds = <Map<String, dynamic>>[];
-
-    if (proxyEnabled) {
-      if (protocol != 'VLESS' && protocol != 'TROJAN') {
-        throw Exception(
-          'Proxy with custom payload is only supported '
-          'for VLESS and Trojan accounts.',
-        );
-      }
-
-      final proxy = _buildProxyOutbound(config, protocol);
-
-      outbounds.add(proxy);
-      outbound['detour'] = 'primenet-proxy';
-    }
-
-    outbounds.add(outbound);
-
-    outbounds.addAll([
+    final outbounds = <Map<String, dynamic>>[
+      outbound,
       {
         'type': 'direct',
         'tag': 'direct',
@@ -926,7 +792,7 @@ class _HomeScreenState extends State<HomeScreen> {
         'type': 'block',
         'tag': 'block',
       },
-    ]);
+    ];
 
     return {
       'log': {
@@ -940,7 +806,7 @@ class _HomeScreenState extends State<HomeScreen> {
             'tag': 'remote-dns',
             'server': '1.1.1.1',
             'server_port': 53,
-            'detour': 'primenet',
+            'detour': tag,
           },
           {
             'type': 'local',
@@ -972,7 +838,7 @@ class _HomeScreenState extends State<HomeScreen> {
           },
         ],
         'auto_detect_interface': true,
-        'final': 'primenet',
+        'final': tag,
       },
     };
   }
@@ -990,13 +856,18 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    final status = _value(_account, 'status').toLowerCase();
+    final profile = _account['profile'];
+    final profileMap = profile is Map
+        ? Map<String, dynamic>.from(profile)
+        : <String, dynamic>{};
 
-    final canConnect = _account['can_connect'] == true ||
-        status == 'active' ||
-        status == 'enabled';
+    final status =
+        (profileMap['status'] ?? '').toString().toLowerCase();
 
-    if (!canConnect) {
+    final canConnect = _account['can_connect'] == true &&
+        (status == 'active' || status == 'enabled');
+
+    if (!canConnect || _sessionRejected) {
       _showError('Your VPN account is not active.');
       return;
     }
@@ -1015,8 +886,25 @@ class _HomeScreenState extends State<HomeScreen> {
     _pingTimer?.cancel();
 
     try {
+      // Revalidate the account immediately before connecting.
+      final session = await _request('/api/client/session');
+
+      final normalized = _normalizeSession(session);
+
+      if (normalized == null ||
+          normalized['can_connect'] != true) {
+        throw _SessionRejectedException(
+          'Your account is not permitted to connect.',
+        );
+      }
+
+      await _saveCachedSession(normalized);
+
+      final latestConfig =
+          Map<String, dynamic>.from(normalized['config'] as Map);
+
       final configuration =
-          jsonEncode(_buildConfiguration(_config));
+          jsonEncode(_buildConfiguration(latestConfig));
 
       final validationError =
           await SingBox.instance.validateConfig(configuration);
@@ -1036,6 +924,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final connected = SingBox.instance.isConnected;
 
       setState(() {
+        _config = latestConfig;
+        _account = normalized;
         _connected = connected;
         _connecting = false;
 
@@ -1050,10 +940,10 @@ class _HomeScreenState extends State<HomeScreen> {
       if (connected) {
         _schedulePing();
       } else {
-        _showError(
-          'The VPN tunnel did not establish a connection.',
-        );
+        _showError('The VPN tunnel did not establish a connection.');
       }
+    } on _SessionRejectedException {
+      await _clearRejectedSession();
     } catch (e) {
       _resetConnection();
       _showError('Connection failed: $e');
@@ -1516,4 +1406,13 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
+
+class _SessionRejectedException implements Exception {
+  final String message;
+
+  const _SessionRejectedException(this.message);
+
+  @override
+  String toString() => message;
 }
