@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -68,7 +67,6 @@ class _HomeScreenState extends State<HomeScreen> {
       (_) => _updateConnectionClock(),
     );
 
-    // Revalidate periodically so revoked accounts are disconnected.
     _refreshTimer = Timer.periodic(
       const Duration(seconds: 60),
       (_) => _refreshSession(silent: true),
@@ -93,9 +91,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       _listenToVpn();
-
-      // Cached information is shown immediately, but connection still
-      // requires a successful server-side session validation.
       await _loadCachedSession();
       await _refreshSession();
     } catch (e) {
@@ -134,7 +129,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final prefs = await SharedPreferences.getInstance();
 
     final cachedToken = prefs.getString(_cachedTokenKey);
-    final currentToken = prefs.getString('primenet_session_token') ??
+    final currentToken =
+        prefs.getString('primenet_session_token') ??
         prefs.getString('primenet_token') ??
         '';
 
@@ -509,9 +505,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final status =
         (profile['status'] ?? '').toString().toLowerCase();
 
-    final canConnect = profile['can_connect'] == true ||
-        status == 'active' ||
-        status == 'enabled';
+    final bool canConnect = profile.containsKey('can_connect')
+        ? profile['can_connect'] == true
+        : status == 'active' || status == 'enabled';
 
     final servers = data['servers'];
     if (servers is! List || servers.isEmpty) return null;
@@ -590,7 +586,9 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     _resetConnection();
-    _showError('Your account session is no longer active. Activate a valid account.');
+    _showError(
+      'Your account session is no longer active. Activate a valid account.',
+    );
   }
 
   Future<void> _refreshSession({bool silent = false}) async {
@@ -639,7 +637,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final canConnect = normalized['can_connect'] == true;
 
-      if (!canConnect || status == 'quota_reached') {
+      if (!canConnect ||
+          status == 'quota_reached' ||
+          status == 'expired' ||
+          status == 'inactive' ||
+          status == 'revoked') {
         if (SingBox.instance.isConnected) {
           await SingBox.instance.disconnect();
         }
@@ -688,28 +690,6 @@ class _HomeScreenState extends State<HomeScreen> {
     String fallback = '',
   ]) {
     return (data[key] ?? fallback).toString().trim();
-  }
-
-  bool _enabled(dynamic value) {
-    if (value == true) return true;
-
-    final text =
-        value?.toString().trim().toLowerCase() ?? '';
-
-    return text == 'true' ||
-        text == '1' ||
-        text == 'yes' ||
-        text == 'enabled';
-  }
-
-  int _validatedPort(String value, String label) {
-    final port = int.tryParse(value);
-
-    if (port == null || port < 1 || port > 65535) {
-      throw Exception('Invalid $label port.');
-    }
-
-    return port;
   }
 
   Map<String, dynamic> _buildOutbound(
@@ -764,7 +744,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (type == 'shadowsocks') {
         if ((outbound['method'] ?? '').toString().isEmpty ||
             (outbound['password'] ?? '').toString().isEmpty) {
-          throw Exception('Panel returned incomplete Shadowsocks credentials.');
+          throw Exception(
+            'Panel returned incomplete Shadowsocks credentials.',
+          );
         }
       }
 
@@ -886,14 +868,13 @@ class _HomeScreenState extends State<HomeScreen> {
     _pingTimer?.cancel();
 
     try {
-      // Revalidate the account immediately before connecting.
       final session = await _request('/api/client/session');
 
       final normalized = _normalizeSession(session);
 
       if (normalized == null ||
           normalized['can_connect'] != true) {
-        throw _SessionRejectedException(
+        throw const _SessionRejectedException(
           'Your account is not permitted to connect.',
         );
       }
