@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -30,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _refreshTimer;
   Timer? _clockTimer;
   Timer? _pingTimer;
+  Timer? _statsTimer;
 
   StreamSubscription<dynamic>? _statusSubscription;
   StreamSubscription<dynamic>? _statsSubscription;
@@ -42,6 +42,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _hasUnreadMessage = false;
   bool _refreshing = false;
   bool _sessionRejected = false;
+  bool _readingStats = false;
+
+  dynamic _latestStats;
 
   String _deviceId = '';
   String _token = '';
@@ -77,9 +80,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshTimer?.cancel();
     _clockTimer?.cancel();
     _pingTimer?.cancel();
+    _statsTimer?.cancel();
+
     _statusSubscription?.cancel();
     _statsSubscription?.cancel();
     _stateSubscription?.cancel();
+
     super.dispose();
   }
 
@@ -98,7 +104,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _showError('Initialization failed: $e');
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -114,10 +122,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (_token.isEmpty) {
       final activation = prefs.getString('primenet_trial_activation');
+
       if (activation != null && activation.isNotEmpty) {
         try {
           final decoded = jsonDecode(activation);
-          if (decoded is Map) _token = _findToken(decoded);
+
+          if (decoded is Map) {
+            _token = _findToken(decoded);
+          }
         } catch (_) {}
       }
     }
@@ -131,6 +143,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final prefs = await SharedPreferences.getInstance();
 
     final cachedToken = prefs.getString(_cachedTokenKey);
+
     if (cachedToken != null &&
         cachedToken.isNotEmpty &&
         _token.isNotEmpty &&
@@ -141,22 +154,28 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final raw = prefs.getString(_cachedSessionKey);
+
     if (raw == null || raw.isEmpty) return;
 
     try {
       final decoded = jsonDecode(raw);
+
       if (decoded is! Map) return;
 
       final normalized = _normalizeSession(
         Map<String, dynamic>.from(decoded),
       );
+
       if (normalized == null) return;
 
       final profile = normalized['profile'];
       final config = normalized['config'];
+
       if (profile is! Map || config is! Map) return;
 
-      final status = (profile['status'] ?? '').toString().toLowerCase();
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
       if (!_isActiveStatus(status) ||
           normalized['can_connect'] != true) {
         return;
@@ -164,9 +183,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final message =
           (profile['custom_message'] ?? profile['note'] ?? '').toString();
+
       final read = prefs.getBool('primenet_message_read') ?? false;
 
       if (!mounted) return;
+
       setState(() {
         _account = normalized;
         _config = Map<String, dynamic>.from(config);
@@ -190,6 +211,7 @@ class _HomeScreenState extends State<HomeScreen> {
         SingBox.instance.watchConnectionStatus().listen(
       (status) {
         if (!mounted) return;
+
         final name = status.toString().split('.').last.toLowerCase();
 
         if (name == 'connected') {
@@ -198,7 +220,9 @@ class _HomeScreenState extends State<HomeScreen> {
             _connecting = false;
             _connectionStartedAt ??= DateTime.now();
           });
+
           _schedulePing();
+          _startStatsUpdates();
         } else if (name == 'connecting') {
           setState(() {
             _connecting = true;
@@ -210,18 +234,19 @@ class _HomeScreenState extends State<HomeScreen> {
           _resetConnection();
         }
       },
-      onError: (e) => _showError('VPN status error: $e'),
+      onError: (e) {
+        _showError('VPN status error: $e');
+      },
     );
 
     _statsSubscription =
         SingBox.instance.watchConnectionStats().listen(
       (stats) {
-        if (!mounted || !_connected) return;
-        final dynamic s = stats;
-        setState(() {
-          _download = _formatSpeed(_number(s.downloadSpeed));
-          _upload = _formatSpeed(_number(s.uploadSpeed));
-        });
+        _latestStats = stats;
+
+        if (_connected) {
+          _applyTrafficStats(stats);
+        }
       },
       onError: (_) {},
     );
@@ -230,9 +255,11 @@ class _HomeScreenState extends State<HomeScreen> {
         SingBox.instance.watchConnectionState().listen(
       (state) {
         if (!mounted) return;
+
         try {
           final dynamic s = state;
           final startedAt = s.startedAt;
+
           if (startedAt is DateTime &&
               startedAt != DateTime(1970)) {
             _connectionStartedAt = startedAt;
@@ -243,8 +270,77 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _startStatsUpdates() {
+    if (!mounted || !_connected) return;
+
+    _statsTimer?.cancel();
+
+    final previousStats = _latestStats;
+
+    if (previousStats != null) {
+      _applyTrafficStats(previousStats);
+    }
+
+    _readTrafficStats();
+
+    _statsTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _readTrafficStats(),
+    );
+  }
+
+  Future<void> _readTrafficStats() async {
+    if (!mounted || !_connected || _readingStats) return;
+
+    _readingStats = true;
+
+    try {
+      final stats = await SingBox.instance.getConnectionStats(
+        timeout: const Duration(seconds: 3),
+      );
+
+      if (!mounted || !_connected) return;
+
+      _latestStats = stats;
+      _applyTrafficStats(stats);
+    } catch (_) {
+      // Keep the last valid reading if a sample is temporarily unavailable.
+    } finally {
+      _readingStats = false;
+    }
+  }
+
+  void _applyTrafficStats(dynamic stats) {
+    if (!mounted || !_connected || stats == null) return;
+
+    try {
+      final dynamic s = stats;
+
+      final download = _number(s.downloadSpeed);
+      final upload = _number(s.uploadSpeed);
+
+      if (!download.isFinite || !upload.isFinite) return;
+
+      final safeDownload = download < 0 ? 0.0 : download;
+      final safeUpload = upload < 0 ? 0.0 : upload;
+
+      final downloadText = _formatSpeed(safeDownload);
+      final uploadText = _formatSpeed(safeUpload);
+
+      if (_download == downloadText && _upload == uploadText) {
+        return;
+      }
+
+      setState(() {
+        _download = downloadText;
+        _upload = uploadText;
+      });
+    } catch (_) {}
+  }
+
   void _showError(String message) {
     if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -256,7 +352,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _resetConnection() {
     if (!mounted) return;
+
     _pingTimer?.cancel();
+    _statsTimer?.cancel();
+
+    _latestStats = null;
+    _readingStats = false;
+
     setState(() {
       _connecting = false;
       _connected = false;
@@ -271,17 +373,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
   double _number(dynamic value) {
     if (value is num) return value.toDouble();
+
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
   String _formatSpeed(double bytes) {
-    if (bytes < 1024) return '${bytes.toStringAsFixed(0)} B/s';
+    if (bytes < 1024) {
+      return '${bytes.toStringAsFixed(0)} B/s';
+    }
+
     if (bytes < 1048576) {
       return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
     }
+
     if (bytes < 1073741824) {
       return '${(bytes / 1048576).toStringAsFixed(1)} MB/s';
     }
+
     return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
   }
 
@@ -289,13 +397,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final h = duration.inHours.toString().padLeft(2, '0');
     final m = (duration.inMinutes % 60).toString().padLeft(2, '0');
     final s = (duration.inSeconds % 60).toString().padLeft(2, '0');
+
     return '$h:$m:$s';
   }
 
   void _updateConnectionClock() {
     if (!mounted || (!_connecting && !_connected)) return;
+
     final started = _connectionStartedAt;
+
     if (started == null) return;
+
     setState(() {
       _connectionTime =
           _formatDuration(DateTime.now().difference(started));
@@ -304,10 +416,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _schedulePing() {
     if (!_connected || _pingRunning) return;
+
     _pingTimer?.cancel();
     _pingRunning = true;
-    if (mounted) setState(() => _ping = '-- ms');
-    _pingTimer = Timer(const Duration(seconds: 2), _measurePing);
+
+    if (mounted) {
+      setState(() => _ping = '-- ms');
+    }
+
+    _pingTimer = Timer(
+      const Duration(seconds: 2),
+      _measurePing,
+    );
   }
 
   Future<void> _measurePing() async {
@@ -326,17 +446,20 @@ class _HomeScreenState extends State<HomeScreen> {
           _pingRunning = false;
         });
       }
+
       return;
     }
 
     Socket? socket;
     final watch = Stopwatch()..start();
+
     try {
       socket = await Socket.connect(
         server,
         port,
         timeout: const Duration(seconds: 5),
       );
+
       watch.stop();
 
       if (!mounted || !_connected) {
@@ -372,23 +495,37 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     for (final key in [
-      'data', 'session', 'result', 'activation',
-      'account', 'user', 'client',
+      'data',
+      'session',
+      'result',
+      'activation',
+      'account',
+      'user',
+      'client',
     ]) {
       final nested = data[key];
+
       if (nested is Map) {
         final found = _findToken(nested);
+
         if (found.isNotEmpty) return found;
       }
     }
+
     return '';
   }
 
   bool _asBool(dynamic value) {
     if (value is bool) return value;
     if (value is num) return value != 0;
-    return const {'true', '1', 'yes', 'enabled', 'active'}
-        .contains(value?.toString().trim().toLowerCase() ?? '');
+
+    return const {
+      'true',
+      '1',
+      'yes',
+      'enabled',
+      'active',
+    }.contains(value?.toString().trim().toLowerCase() ?? '');
   }
 
   String _firstString(
@@ -398,10 +535,12 @@ class _HomeScreenState extends State<HomeScreen> {
   ]) {
     for (final key in keys) {
       final value = data[key];
+
       if (value != null && value.toString().trim().isNotEmpty) {
         return value.toString().trim();
       }
     }
+
     return fallback;
   }
 
@@ -412,14 +551,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final uri = Uri.parse('$panelUrl$path');
+
       final request = await client.getUrl(uri).timeout(
         const Duration(seconds: 35),
       );
 
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
+
       request.headers.set('X-Device-Id', _deviceId);
       request.headers.set('X-Device-Name', 'Android device');
-      request.headers.set('X-Device-Platform', Platform.operatingSystem);
+      request.headers.set(
+        'X-Device-Platform',
+        Platform.operatingSystem,
+      );
 
       if (_token.isNotEmpty) {
         request.headers.set(
@@ -438,19 +585,24 @@ class _HomeScreenState extends State<HomeScreen> {
           .timeout(const Duration(seconds: 25));
 
       Map<String, dynamic> data;
+
       try {
         final decoded = jsonDecode(body);
+
         if (decoded is! Map) {
           throw const FormatException('Invalid panel response.');
         }
+
         data = Map<String, dynamic>.from(decoded);
       } catch (_) {
         throw HttpException(
-          'Panel returned an invalid response (HTTP ${response.statusCode}).',
+          'Panel returned an invalid response '
+          '(HTTP ${response.statusCode}).',
         );
       }
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      if (response.statusCode == 401 ||
+          response.statusCode == 403) {
         throw _SessionRejectedException(
           (data['message'] ??
                   data['error'] ??
@@ -460,20 +612,26 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
         throw HttpException(
-          (data['message'] ?? data['error'] ?? 'Panel request failed.')
+          (data['message'] ??
+                  data['error'] ??
+                  'Panel request failed.')
               .toString(),
         );
       }
+
       return data;
     } on TimeoutException {
       throw TimeoutException(
-        'The panel did not respond in time. Your saved account has been kept.',
+        'The panel did not respond in time. '
+        'Your saved account has been kept.',
       );
     } on SocketException {
       throw const SocketException(
-        'The panel could not be reached. Check your internet connection.',
+        'The panel could not be reached. '
+        'Check your internet connection.',
       );
     } finally {
       client.close(force: true);
@@ -485,7 +643,10 @@ class _HomeScreenState extends State<HomeScreen> {
     Map<String, dynamic> data,
   ) {
     final direct = server['outbound'];
-    if (direct is Map) return Map<String, dynamic>.from(direct);
+
+    if (direct is Map) {
+      return Map<String, dynamic>.from(direct);
+    }
 
     final candidates = <dynamic>[
       server['outbounds'],
@@ -494,35 +655,53 @@ class _HomeScreenState extends State<HomeScreen> {
 
     for (final candidate in candidates) {
       if (candidate is! List) continue;
+
       for (final item in candidate) {
         if (item is! Map) continue;
-        final type = (item['type'] ?? '').toString().toLowerCase();
+
+        final type =
+            (item['type'] ?? '').toString().toLowerCase();
+
         if (_supportedType(type)) {
           return Map<String, dynamic>.from(item);
         }
       }
     }
 
-    final type = (server['type'] ?? '').toString().toLowerCase();
-    if (_supportedType(type)) return Map<String, dynamic>.from(server);
+    final type =
+        (server['type'] ?? '').toString().toLowerCase();
+
+    if (_supportedType(type)) {
+      return Map<String, dynamic>.from(server);
+    }
 
     final oldConfig = data['config'];
+
     if (oldConfig is Map) {
-      final oldType = (oldConfig['type'] ?? '').toString().toLowerCase();
+      final oldType =
+          (oldConfig['type'] ?? '').toString().toLowerCase();
+
       if (_supportedType(oldType)) {
         return Map<String, dynamic>.from(oldConfig);
       }
     }
+
     return null;
   }
 
   bool _supportedType(String type) =>
-      const {'vless', 'vmess', 'trojan', 'shadowsocks'}.contains(type);
+      const {
+        'vless',
+        'vmess',
+        'trojan',
+        'shadowsocks',
+      }.contains(type);
 
   Map<String, dynamic>? _normalizeSession(
     Map<String, dynamic> data,
   ) {
     dynamic rawProfile = data['profile'];
+
     if (rawProfile is! Map) {
       rawProfile = {
         'status': data['status'] ?? '',
@@ -535,8 +714,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final profile = Map<String, dynamic>.from(rawProfile);
+
     final status =
-        (profile['status'] ?? data['status'] ?? '').toString().toLowerCase();
+        (profile['status'] ?? data['status'] ?? '')
+            .toString()
+            .toLowerCase();
 
     final canConnect = profile.containsKey('can_connect')
         ? _asBool(profile['can_connect'])
@@ -549,33 +731,49 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (rawServers is List && rawServers.isNotEmpty) {
       final first = rawServers.first;
-      if (first is Map) server = Map<String, dynamic>.from(first);
+
+      if (first is Map) {
+        server = Map<String, dynamic>.from(first);
+      }
     }
 
     if (server == null && data['config'] is Map) {
-      server = Map<String, dynamic>.from(data['config'] as Map);
+      server = Map<String, dynamic>.from(
+        data['config'] as Map,
+      );
     }
+
     if (server == null) return null;
 
     final outbound = _findVpnOutbound(server, data);
+
     if (outbound == null) return null;
 
-    final rawOutbounds = server['outbounds'] ?? data['outbounds'];
+    final rawOutbounds =
+        server['outbounds'] ?? data['outbounds'];
+
     final suppliedOutbounds = <Map<String, dynamic>>[];
 
     if (rawOutbounds is List) {
       for (final item in rawOutbounds) {
         if (item is Map) {
-          suppliedOutbounds.add(Map<String, dynamic>.from(item));
+          suppliedOutbounds.add(
+            Map<String, dynamic>.from(item),
+          );
         }
       }
     }
 
-    final mainTag = (outbound['tag'] ?? 'primenet').toString();
+    final mainTag =
+        (outbound['tag'] ?? 'primenet').toString();
+
     final hasMain = suppliedOutbounds.any(
       (item) => (item['tag'] ?? '').toString() == mainTag,
     );
-    if (!hasMain) suppliedOutbounds.add(outbound);
+
+    if (!hasMain) {
+      suppliedOutbounds.add(outbound);
+    }
 
     final serverAddress = _firstString(
       server,
@@ -607,29 +805,49 @@ class _HomeScreenState extends State<HomeScreen> {
     return {
       ...data,
       'profile': profile,
-      'servers': data['servers'] is List ? data['servers'] : [server],
+      'servers': data['servers'] is List
+          ? data['servers']
+          : [server],
       'config': config,
       'status': status,
       'can_connect': canConnect,
-      'custom_message': profile['custom_message'] ?? profile['note'] ?? '',
+      'custom_message':
+          profile['custom_message'] ?? profile['note'] ?? '',
     };
   }
 
-  Future<void> _saveCachedSession(Map<String, dynamic> data) async {
+  Future<void> _saveCachedSession(
+    Map<String, dynamic> data,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_cachedSessionKey, jsonEncode(data));
+
+    await prefs.setString(
+      _cachedSessionKey,
+      jsonEncode(data),
+    );
+
     if (_token.isNotEmpty) {
       await prefs.setString(_cachedTokenKey, _token);
     }
   }
 
-  Future<void> _applySession(Map<String, dynamic> normalized) async {
-    final config = Map<String, dynamic>.from(normalized['config'] as Map);
+  Future<void> _applySession(
+    Map<String, dynamic> normalized,
+  ) async {
+    final config = Map<String, dynamic>.from(
+      normalized['config'] as Map,
+    );
+
     final prefs = await SharedPreferences.getInstance();
-    final message = (normalized['custom_message'] ?? '').toString();
-    final read = prefs.getBool('primenet_message_read') ?? false;
+
+    final message =
+        (normalized['custom_message'] ?? '').toString();
+
+    final read =
+        prefs.getBool('primenet_message_read') ?? false;
 
     if (!mounted) return;
+
     setState(() {
       _account = normalized;
       _config = config;
@@ -641,11 +859,19 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   bool _hasUsableCachedSession() {
-    if (_sessionRejected || _config.isEmpty || _account.isEmpty) return false;
+    if (_sessionRejected ||
+        _config.isEmpty ||
+        _account.isEmpty) {
+      return false;
+    }
+
     final profile = _account['profile'];
+
     if (profile is! Map) return false;
 
-    final status = (profile['status'] ?? '').toString().toLowerCase();
+    final status =
+        (profile['status'] ?? '').toString().toLowerCase();
+
     final permitted = _account.containsKey('can_connect')
         ? _asBool(_account['can_connect'])
         : _asBool(profile['can_connect']);
@@ -655,8 +881,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _clearRejectedCache() async {
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.remove(_cachedSessionKey);
     await prefs.remove(_cachedTokenKey);
+
     if (mounted) {
       setState(() {
         _account = {};
@@ -668,15 +896,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _refreshSession({bool silent = false}) async {
+  Future<void> _refreshSession({
+    bool silent = false,
+  }) async {
     if (_refreshing) return;
+
     _refreshing = true;
 
     try {
       await _loadCredentials();
 
       if (_deviceId.isEmpty || _token.isEmpty) {
-        if (mounted) setState(() => _loading = false);
+        if (mounted) {
+          setState(() => _loading = false);
+        }
+
         return;
       }
 
@@ -684,13 +918,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (data['success'] == false) {
         throw _SessionRejectedException(
-          (data['error'] ?? data['message'] ??
+          (data['error'] ??
+                  data['message'] ??
                   'The panel did not confirm the account.')
               .toString(),
         );
       }
 
       final normalized = _normalizeSession(data);
+
       if (normalized == null) {
         throw Exception(
           'The panel did not return a usable VPN configuration.',
@@ -698,8 +934,11 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final profile = normalized['profile'];
+
       final status = profile is Map
-          ? (profile['status'] ?? '').toString().toLowerCase()
+          ? (profile['status'] ?? '')
+              .toString()
+              .toLowerCase()
           : '';
 
       if (normalized['can_connect'] != true ||
@@ -712,9 +951,11 @@ class _HomeScreenState extends State<HomeScreen> {
           if (SingBox.instance.isConnected) {
             await SingBox.instance.disconnect();
           }
+
           _resetConnection();
           await _clearRejectedCache();
         }
+
         return;
       }
 
@@ -722,11 +963,17 @@ class _HomeScreenState extends State<HomeScreen> {
       await _applySession(normalized);
     } on _SessionRejectedException catch (e) {
       await _clearRejectedCache();
-      if (!silent) _showError('Panel session check failed: ${e.message}');
+
+      if (!silent) {
+        _showError('Panel session check failed: ${e.message}');
+      }
     } catch (e) {
       if (!_hasUsableCachedSession() && mounted) {
         setState(() => _loading = false);
-        if (!silent) _showError('Unable to load account: $e');
+
+        if (!silent) {
+          _showError('Unable to load account: $e');
+        }
       } else if (mounted) {
         setState(() => _loading = false);
       }
@@ -742,27 +989,40 @@ class _HomeScreenState extends State<HomeScreen> {
   ]) =>
       (data[key] ?? fallback).toString().trim();
 
-  Map<String, dynamic> _buildOutbound(Map<String, dynamic> config) {
+  Map<String, dynamic> _buildOutbound(
+    Map<String, dynamic> config,
+  ) {
     final supplied = config['outbound'];
+
     if (supplied is! Map) {
-      throw Exception('The panel did not provide a VPN outbound configuration.');
+      throw Exception(
+        'The panel did not provide a VPN outbound configuration.',
+      );
     }
 
     final outbound = Map<String, dynamic>.from(supplied);
+
     if ((outbound['tag'] ?? '').toString().trim().isEmpty) {
       outbound['tag'] = 'primenet';
     }
 
-    final type = (outbound['type'] ?? '').toString().toLowerCase();
+    final type =
+        (outbound['type'] ?? '').toString().toLowerCase();
+
     if (!_supportedType(type)) {
-      throw Exception('Unsupported panel outbound type: $type');
+      throw Exception(
+        'Unsupported panel outbound type: $type',
+      );
     }
 
     if ((outbound['server'] ?? '').toString().trim().isEmpty) {
       throw Exception('Panel VPN server address is missing.');
     }
 
-    final port = int.tryParse((outbound['server_port'] ?? '').toString());
+    final port = int.tryParse(
+      (outbound['server_port'] ?? '').toString(),
+    );
+
     if (port == null || port < 1 || port > 65535) {
       throw Exception('Panel VPN server port is invalid.');
     }
@@ -772,10 +1032,15 @@ class _HomeScreenState extends State<HomeScreen> {
               outbound['id'] ??
               outbound['password'] ??
               '')
-          .toString().trim();
+          .toString()
+          .trim();
+
       if (uuid.isEmpty) {
-        throw Exception('Panel returned missing $type credentials.');
+        throw Exception(
+          'Panel returned missing $type credentials.',
+        );
       }
+
       outbound['uuid'] = uuid;
     }
 
@@ -785,19 +1050,29 @@ class _HomeScreenState extends State<HomeScreen> {
               outbound['secret'] ??
               '')
           .toString();
+
       if (password.isEmpty) {
-        throw Exception('Panel returned missing Trojan credentials.');
+        throw Exception(
+          'Panel returned missing Trojan credentials.',
+        );
       }
+
       outbound['password'] = password;
     }
 
     if (type == 'shadowsocks') {
       final method = (outbound['method'] ?? '').toString();
+
       final password =
-          (outbound['password'] ?? outbound['secret'] ?? '').toString();
+          (outbound['password'] ?? outbound['secret'] ?? '')
+              .toString();
+
       if (method.isEmpty || password.isEmpty) {
-        throw Exception('Panel returned incomplete Shadowsocks credentials.');
+        throw Exception(
+          'Panel returned incomplete Shadowsocks credentials.',
+        );
       }
+
       outbound['password'] = password;
     }
 
@@ -810,27 +1085,40 @@ class _HomeScreenState extends State<HomeScreen> {
   ) {
     final result = <Map<String, dynamic>>[];
     final seenTags = <String>{};
-    final mainTag = (mainOutbound['tag'] ?? 'primenet').toString();
+
+    final mainTag =
+        (mainOutbound['tag'] ?? 'primenet').toString();
 
     final raw = config['outbounds'];
+
     if (raw is List) {
       for (final item in raw) {
         if (item is! Map) continue;
-        final outbound = Map<String, dynamic>.from(item);
-        final type = (outbound['type'] ?? '').toString().toLowerCase();
 
-        if (type.isEmpty || type == 'direct' || type == 'block') continue;
+        final outbound = Map<String, dynamic>.from(item);
+
+        final type =
+            (outbound['type'] ?? '').toString().toLowerCase();
+
+        if (type.isEmpty || type == 'direct' || type == 'block') {
+          continue;
+        }
 
         var tag = (outbound['tag'] ?? '').toString().trim();
+
         if (tag.isEmpty) {
           tag = type == 'http' || type == 'socks'
               ? 'prime-proxy'
               : 'primenet';
+
           outbound['tag'] = tag;
         }
 
         if (tag == mainTag) continue;
-        if (seenTags.add(tag)) result.add(outbound);
+
+        if (seenTags.add(tag)) {
+          result.add(outbound);
+        }
       }
     }
 
@@ -842,8 +1130,11 @@ class _HomeScreenState extends State<HomeScreen> {
         .map((item) => (item['tag'] ?? '').toString())
         .toSet();
 
-    final detour = (mainOutbound['detour'] ?? '').toString().trim();
-    if (detour.isNotEmpty && !availableTags.contains(detour)) {
+    final detour =
+        (mainOutbound['detour'] ?? '').toString().trim();
+
+    if (detour.isNotEmpty &&
+        !availableTags.contains(detour)) {
       throw Exception(
         'The panel configuration requires proxy "$detour", '
         'but did not send that proxy outbound.',
@@ -857,11 +1148,20 @@ class _HomeScreenState extends State<HomeScreen> {
     Map<String, dynamic> config,
   ) {
     final outbound = _buildOutbound(config);
-    final tag = (outbound['tag'] ?? 'primenet').toString();
-    final outbounds = _buildOutbounds(config, outbound);
+
+    final tag =
+        (outbound['tag'] ?? 'primenet').toString();
+
+    final outbounds = _buildOutbounds(
+      config,
+      outbound,
+    );
 
     return {
-      'log': {'level': 'warn', 'timestamp': false},
+      'log': {
+        'level': 'warn',
+        'timestamp': false,
+      },
       'dns': {
         'servers': [
           {
@@ -871,7 +1171,10 @@ class _HomeScreenState extends State<HomeScreen> {
             'server_port': 53,
             'detour': tag,
           },
-          {'type': 'local', 'tag': 'local-dns'},
+          {
+            'type': 'local',
+            'tag': 'local-dns',
+          },
         ],
         'final': 'remote-dns',
       },
@@ -880,7 +1183,10 @@ class _HomeScreenState extends State<HomeScreen> {
           'type': 'tun',
           'tag': 'tun-in',
           'interface_name': 'tun0',
-          'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+          'address': [
+            '172.19.0.1/30',
+            'fdfe:dcba:9876::1/126',
+          ],
           'auto_route': true,
           'strict_route': true,
           'stack': 'mixed',
@@ -889,7 +1195,10 @@ class _HomeScreenState extends State<HomeScreen> {
       'outbounds': outbounds,
       'route': {
         'rules': [
-          {'protocol': 'dns', 'action': 'hijack-dns'},
+          {
+            'protocol': 'dns',
+            'action': 'hijack-dns',
+          },
         ],
         'auto_detect_interface': true,
         'final': tag,
@@ -901,9 +1210,13 @@ class _HomeScreenState extends State<HomeScreen> {
     await _loadCredentials();
 
     if (_deviceId.isEmpty || _token.isEmpty) {
-      if (_hasUsableCachedSession()) return _account;
+      if (_hasUsableCachedSession()) {
+        return _account;
+      }
+
       throw Exception(
-        'Saved account credentials are missing. Open Settings and check activation.',
+        'Saved account credentials are missing. '
+        'Open Settings and check activation.',
       );
     }
 
@@ -912,44 +1225,61 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (data['success'] == false) {
         throw _SessionRejectedException(
-          (data['error'] ?? data['message'] ??
+          (data['error'] ??
+                  data['message'] ??
                   'The panel did not confirm the account.')
               .toString(),
         );
       }
 
       final normalized = _normalizeSession(data);
+
       if (normalized == null) {
-        throw Exception('The panel did not return a usable VPN configuration.');
+        throw Exception(
+          'The panel did not return a usable VPN configuration.',
+        );
       }
 
       final profile = normalized['profile'];
+
       if (profile is! Map) {
-        throw Exception('The panel returned an invalid account profile.');
+        throw Exception(
+          'The panel returned an invalid account profile.',
+        );
       }
 
-      final status = (profile['status'] ?? '').toString().toLowerCase();
-      if (normalized['can_connect'] != true || !_isActiveStatus(status)) {
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      if (normalized['can_connect'] != true ||
+          !_isActiveStatus(status)) {
         await _clearRejectedCache();
+
         throw _SessionRejectedException(
-          'The panel reports that this account is not currently allowed to connect.',
+          'The panel reports that this account is not '
+          'currently allowed to connect.',
         );
       }
 
       await _saveCachedSession(normalized);
       await _applySession(normalized);
+
       return normalized;
     } on _SessionRejectedException {
       await _clearRejectedCache();
       rethrow;
     } catch (_) {
-      if (_hasUsableCachedSession()) return _account;
+      if (_hasUsableCachedSession()) {
+        return _account;
+      }
+
       rethrow;
     }
   }
 
   Future<void> _connect() async {
     if (_connecting) return;
+
     if (_connected) {
       await _disconnect();
       return;
@@ -959,6 +1289,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _showError('Your VPN account is still loading.');
       return;
     }
+
+    _statsTimer?.cancel();
+    _latestStats = null;
+    _readingStats = false;
 
     setState(() {
       _connecting = true;
@@ -975,13 +1309,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final session = await _getSessionForConnection();
+
       final profile = session['profile'];
 
       if (profile is! Map) {
         throw Exception('The saved account profile is invalid.');
       }
 
-      final status = (profile['status'] ?? '').toString().toLowerCase();
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
       final canConnect = session['can_connect'] == true ||
           _asBool(profile['can_connect']);
 
@@ -991,10 +1328,13 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      final latestConfig =
-          Map<String, dynamic>.from(session['config'] as Map);
-      final configuration =
-          jsonEncode(_buildConfiguration(latestConfig));
+      final latestConfig = Map<String, dynamic>.from(
+        session['config'] as Map,
+      );
+
+      final configuration = jsonEncode(
+        _buildConfiguration(latestConfig),
+      );
 
       final validationError =
           await SingBox.instance.validateConfig(configuration);
@@ -1010,6 +1350,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       if (!mounted) return;
+
       final connected = SingBox.instance.isConnected;
 
       setState(() {
@@ -1017,6 +1358,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _account = session;
         _connected = connected;
         _connecting = false;
+
         if (connected) {
           _connectionStartedAt = DateTime.now();
         } else {
@@ -1026,9 +1368,14 @@ class _HomeScreenState extends State<HomeScreen> {
       });
 
       if (connected) {
+        _startStatsUpdates();
         _schedulePing();
       } else {
-        _showError('The VPN tunnel did not establish a connection.');
+        _statsTimer?.cancel();
+
+        _showError(
+          'The VPN tunnel did not establish a connection.',
+        );
       }
     } on _SessionRejectedException catch (e) {
       _resetConnection();
@@ -1041,16 +1388,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _disconnect() async {
     _pingTimer?.cancel();
+    _statsTimer?.cancel();
+
     try {
       await SingBox.instance.disconnect();
     } catch (e) {
       _showError('Disconnect error: $e');
     }
+
     _resetConnection();
   }
 
   Future<void> _openNotifications() async {
     await _refreshSession(silent: true);
+
     if (!mounted) return;
 
     final message = _customMessage.isEmpty
@@ -1058,7 +1409,9 @@ class _HomeScreenState extends State<HomeScreen> {
         : _customMessage;
 
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setBool('primenet_message_read', true);
+
     if (!mounted) return;
 
     setState(() => _hasUnreadMessage = false);
@@ -1073,12 +1426,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         content: Text(
           message,
-          style: const TextStyle(color: muted, height: 1.5),
+          style: const TextStyle(
+            color: muted,
+            height: 1.5,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('CLOSE', style: TextStyle(color: cyan)),
+            child: const Text(
+              'CLOSE',
+              style: TextStyle(color: cyan),
+            ),
           ),
         ],
       ),
@@ -1098,7 +1457,10 @@ class _HomeScreenState extends State<HomeScreen> {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: const Color(0xFF071B42),
-          border: Border.all(color: ringColor, width: 4),
+          border: Border.all(
+            color: ringColor,
+            width: 4,
+          ),
           boxShadow: [
             BoxShadow(
               color: ringColor.withValues(alpha: 0.20),
@@ -1148,9 +1510,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _connectionStatus() {
-    final color = _connected ? green : (_connecting ? orange : blue);
-    final text =
-        _connected ? 'CONNECTED' : (_connecting ? 'CONNECTING...' : 'DISCONNECTED');
+    final color =
+        _connected ? green : (_connecting ? orange : blue);
+
+    final text = _connected
+        ? 'CONNECTED'
+        : (_connecting ? 'CONNECTING...' : 'DISCONNECTED');
 
     return Text(
       text,
@@ -1168,21 +1533,35 @@ class _HomeScreenState extends State<HomeScreen> {
     return Expanded(
       child: Container(
         height: 92,
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 12,
+        ),
         decoration: BoxDecoration(
           color: const Color(0xFF0B1E43),
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: blue.withValues(alpha: 0.25)),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text('Server', style: TextStyle(color: muted, fontSize: 15)),
+            const Text(
+              'Server',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
             const SizedBox(height: 10),
             const Row(
               children: [
-                Text('🇿🇦', style: TextStyle(fontSize: 25)),
+                Text(
+                  '🇿🇦',
+                  style: TextStyle(fontSize: 25),
+                ),
                 SizedBox(width: 9),
                 Expanded(
                   child: Text(
@@ -1208,16 +1587,27 @@ class _HomeScreenState extends State<HomeScreen> {
     return Expanded(
       child: Container(
         height: 92,
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 12,
+        ),
         decoration: BoxDecoration(
           color: const Color(0xFF0B1E43),
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: blue.withValues(alpha: 0.25)),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
+          ),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text('SERVER TCP', style: TextStyle(color: muted, fontSize: 15)),
+            const Text(
+              'SERVER TCP',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
             const SizedBox(height: 10),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -1241,7 +1631,9 @@ class _HomeScreenState extends State<HomeScreen> {
       decoration: BoxDecoration(
         color: const Color(0xFF0B1E43),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: blue.withValues(alpha: 0.25)),
+        border: Border.all(
+          color: blue.withValues(alpha: 0.25),
+        ),
       ),
       child: Column(
         children: [
@@ -1249,10 +1641,19 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: EdgeInsets.fromLTRB(17, 13, 17, 12),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: Text('LIVE SPEED', style: TextStyle(color: muted, fontSize: 15)),
+              child: Text(
+                'LIVE SPEED',
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 15,
+                ),
+              ),
             ),
           ),
-          Divider(height: 1, color: blue.withValues(alpha: 0.2)),
+          Divider(
+            height: 1,
+            color: blue.withValues(alpha: 0.2),
+          ),
           SizedBox(
             height: 88,
             child: Row(
@@ -1303,7 +1704,11 @@ class _HomeScreenState extends State<HomeScreen> {
               color: color.withValues(alpha: 0.10),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, color: color, size: 25),
+            child: Icon(
+              icon,
+              color: color,
+              size: 25,
+            ),
           ),
           const SizedBox(width: 9),
           Expanded(
@@ -1313,7 +1718,10 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Text(
                   label,
-                  style: const TextStyle(color: muted, fontSize: 10),
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 10,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 FittedBox(
@@ -1344,7 +1752,9 @@ class _HomeScreenState extends State<HomeScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final height = constraints.maxHeight;
-            final circleSize = (height * 0.27).clamp(150.0, 200.0);
+
+            final circleSize =
+                (height * 0.27).clamp(150.0, 200.0);
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -1376,7 +1786,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         Container(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            border: Border.all(color: blue.withValues(alpha: 0.35)),
+                            border: Border.all(
+                              color: blue.withValues(alpha: 0.35),
+                            ),
                           ),
                           child: IconButton(
                             onPressed: _openNotifications,
@@ -1409,7 +1821,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   SizedBox(height: height * 0.055),
-                  Center(child: _connectionButton(circleSize.toDouble())),
+                  Center(
+                    child: _connectionButton(
+                      circleSize.toDouble(),
+                    ),
+                  ),
                   SizedBox(height: height * 0.025),
                   _connectionStatus(),
                   SizedBox(height: height * 0.025),
@@ -1445,6 +1861,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _SessionRejectedException implements Exception {
   final String message;
+
   const _SessionRejectedException(this.message);
 
   @override
