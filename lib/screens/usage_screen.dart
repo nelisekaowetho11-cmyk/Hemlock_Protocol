@@ -11,7 +11,6 @@ const Color usageBlue = Color(0xFF168CFF);
 const Color usageCyan = Color(0xFF00C8FF);
 const Color usageGold = Color(0xFFD3AB4B);
 const Color usageMuted = Color(0xFF8FA5C2);
-const Color usageGreen = Color(0xFF00D99A);
 
 class UsageScreen extends StatefulWidget {
   const UsageScreen({super.key});
@@ -24,10 +23,14 @@ class _UsageScreenState extends State<UsageScreen> {
   static const String baseUrl =
       'https://primenet-vpn.onrender.com';
 
-  static const String _cacheKey = 'primenet_cached_usage_profile';
-  static const String _cacheTimeKey = 'primenet_cached_usage_time';
-  static const String _cacheDeviceKey = 'primenet_cached_usage_device';
-  static const Duration _refreshInterval = Duration(seconds: 60);
+  static const String _cacheKey =
+      'primenet_cached_usage_profile';
+
+  static const String _cacheDeviceKey =
+      'primenet_cached_usage_device';
+
+  static const Duration _refreshInterval =
+      Duration(seconds: 15);
 
   Map<String, dynamic>? account;
 
@@ -36,16 +39,15 @@ class _UsageScreenState extends State<UsageScreen> {
   bool _refreshing = false;
 
   String? errorMessage;
-  String? deviceId;
-  String? sessionToken;
 
   Timer? refreshTimer;
 
   @override
   void initState() {
     super.initState();
+
     _loadCachedUsage();
-    refreshUsage(showLoader: true);
+    refreshUsage();
 
     refreshTimer = Timer.periodic(
       _refreshInterval,
@@ -63,6 +65,7 @@ class _UsageScreenState extends State<UsageScreen> {
     if (value is Map) {
       return Map<String, dynamic>.from(value);
     }
+
     return null;
   }
 
@@ -89,9 +92,9 @@ class _UsageScreenState extends State<UsageScreen> {
       'session',
       'result',
     ]) {
-      final found = _findToken(value[key]);
+      final token = _findToken(value[key]);
 
-      if (found != null) return found;
+      if (token != null) return token;
     }
 
     return null;
@@ -104,10 +107,10 @@ class _UsageScreenState extends State<UsageScreen> {
       'primenet_session_token',
       'primenet_token',
     ]) {
-      final value = prefs.getString(key)?.trim();
+      final token = prefs.getString(key)?.trim();
 
-      if (value != null && value.isNotEmpty) {
-        return value;
+      if (token != null && token.isNotEmpty) {
+        return token;
       }
     }
 
@@ -116,8 +119,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (saved != null && saved.isNotEmpty) {
       try {
-        final decoded = jsonDecode(saved);
-        final token = _findToken(decoded);
+        final token = _findToken(jsonDecode(saved));
 
         if (token != null) {
           await prefs.setString(
@@ -135,18 +137,14 @@ class _UsageScreenState extends State<UsageScreen> {
 
   Future<void> _loadCachedUsage() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs =
+          await SharedPreferences.getInstance();
 
       final id =
           prefs.getString('primenet_device_id') ?? '';
 
-      if (id.isEmpty) return;
-
-      final cachedDevice =
-          prefs.getString(_cacheDeviceKey);
-
-      if (cachedDevice != id) {
-        await _clearUsageCache(prefs);
+      if (id.isEmpty ||
+          prefs.getString(_cacheDeviceKey) != id) {
         return;
       }
 
@@ -154,107 +152,72 @@ class _UsageScreenState extends State<UsageScreen> {
 
       if (saved == null || saved.isEmpty) return;
 
-      final decoded = jsonDecode(saved);
-      final profile = _asMap(decoded);
+      final profile = _asMap(jsonDecode(saved));
 
-      if (profile == null) return;
-
-      if (!mounted) return;
+      if (profile == null || !mounted) return;
 
       setState(() {
         account = profile;
-        deviceId = id;
         loading = false;
       });
     } catch (_) {}
   }
 
-  Future<void> _saveUsageCache(
+  Future<void> _saveCache(
     SharedPreferences prefs,
     Map<String, dynamic> profile,
-    String id,
+    String deviceId,
   ) async {
-    try {
-      await prefs.setString(
-        _cacheKey,
-        jsonEncode(profile),
-      );
+    await prefs.setString(
+      _cacheKey,
+      jsonEncode(profile),
+    );
 
-      await prefs.setInt(
-        _cacheTimeKey,
-        DateTime.now().millisecondsSinceEpoch,
-      );
-
-      await prefs.setString(
-        _cacheDeviceKey,
-        id,
-      );
-    } catch (_) {}
+    await prefs.setString(
+      _cacheDeviceKey,
+      deviceId,
+    );
   }
 
-  Future<void> _clearUsageCache(
+  Future<void> _clearCache(
     SharedPreferences prefs,
   ) async {
     await prefs.remove(_cacheKey);
-    await prefs.remove(_cacheTimeKey);
     await prefs.remove(_cacheDeviceKey);
   }
 
-  Future<Map<String, dynamic>> _request(
-    String method,
-    String path, {
-    Map<String, dynamic>? body,
-    String? token,
-    String? id,
-  }) async {
+  Future<Map<String, dynamic>> _getSession(
+    String deviceId,
+    String token,
+  ) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
+      ..connectionTimeout =
+          const Duration(seconds: 20);
 
     try {
-      final uri = Uri.parse('$baseUrl$path');
+      final request = await client
+          .getUrl(
+            Uri.parse('$baseUrl/api/client/session'),
+          )
+          .timeout(const Duration(seconds: 25));
 
-      final request = method == 'POST'
-          ? await client.postUrl(uri).timeout(
-                const Duration(seconds: 25),
-              )
-          : await client.getUrl(uri).timeout(
-                const Duration(seconds: 25),
-              );
-
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'application/json',
-      );
-
-      request.headers.set(
-        'X-Device-Platform',
-        'Android',
-      );
-
-      if (token != null && token.isNotEmpty) {
-        request.headers.set(
+      request.headers
+        ..set(
+          HttpHeaders.acceptHeader,
+          'application/json',
+        )
+        ..set(
           HttpHeaders.authorizationHeader,
           'Bearer $token',
-        );
-      }
+        )
+        ..set('X-Device-Id', deviceId)
+        ..set('X-Device-Platform', 'Android');
 
-      if (id != null && id.isNotEmpty) {
-        request.headers.set(
-          'X-Device-Id',
-          id,
-        );
-      }
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 25));
 
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.write(jsonEncode(body));
-      }
-
-      final response = await request.close().timeout(
-            const Duration(seconds: 25),
-          );
-
-      final responseText = await utf8.decoder
+      final body = await utf8.decoder
           .bind(response)
           .join()
           .timeout(const Duration(seconds: 25));
@@ -262,7 +225,7 @@ class _UsageScreenState extends State<UsageScreen> {
       dynamic decoded;
 
       try {
-        decoded = jsonDecode(responseText);
+        decoded = jsonDecode(body);
       } catch (_) {
         throw Exception(
           'Invalid response from PrimeNet server.',
@@ -275,7 +238,8 @@ class _UsageScreenState extends State<UsageScreen> {
         );
       }
 
-      final result = Map<String, dynamic>.from(decoded);
+      final result =
+          Map<String, dynamic>.from(decoded);
 
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
@@ -283,7 +247,7 @@ class _UsageScreenState extends State<UsageScreen> {
         final message =
             result['message']?.toString() ??
             result['error']?.toString() ??
-            'Request failed (${response.statusCode}).';
+            'Request failed (HTTP ${response.statusCode}).';
 
         throw HttpException(
           '$message [HTTP ${response.statusCode}]',
@@ -299,9 +263,9 @@ class _UsageScreenState extends State<UsageScreen> {
   Map<String, dynamic>? _extractProfile(
     Map<String, dynamic> result,
   ) {
-    final direct = _asMap(result['profile']);
+    final profile = _asMap(result['profile']);
 
-    if (direct != null) return direct;
+    if (profile != null) return profile;
 
     final data = _asMap(result['data']);
 
@@ -311,8 +275,7 @@ class _UsageScreenState extends State<UsageScreen> {
       if (nested != null) return nested;
 
       if (data.containsKey('traffic_used_bytes') ||
-          data.containsKey('quota_bytes') ||
-          data.containsKey('expires')) {
+          data.containsKey('quota_bytes')) {
         return data;
       }
     }
@@ -322,59 +285,39 @@ class _UsageScreenState extends State<UsageScreen> {
       'user',
       'client',
     ]) {
-      final map = _asMap(result[key]);
+      final nested = _asMap(result[key]);
 
-      if (map != null) return map;
+      if (nested != null) return nested;
     }
 
     if (result.containsKey('traffic_used_bytes') ||
-        result.containsKey('quota_bytes') ||
-        result.containsKey('expires') ||
-        result.containsKey('account_name')) {
+        result.containsKey('quota_bytes')) {
       return result;
     }
 
     return null;
   }
 
-  dynamic accountValue(List<String> keys) {
-    if (account == null) return null;
-
-    for (final key in keys) {
-      final value = account![key];
-
-      if (value != null && value.toString().isNotEmpty) {
-        return value;
-      }
-    }
-
-    return null;
-  }
-
-  bool _isAccountBlocked(Map<String, dynamic> profile) {
+  bool _blocked(Map<String, dynamic> profile) {
     final status = profile['status']
         ?.toString()
         .trim()
         .toLowerCase();
 
-    final canConnect = profile['can_connect'];
-
-    if (canConnect == false) return true;
-
-    if (status != null &&
-        [
-          'inactive',
-          'disabled',
-          'revoked',
-          'expired',
-          'quota_reached',
-          'killed',
-          'blocked',
-        ].contains(status)) {
+    if (profile['can_connect'] == false) {
       return true;
     }
 
-    return false;
+    return const [
+      'inactive',
+      'disabled',
+      'revoked',
+      'expired',
+      'quota_reached',
+      'killed',
+      'blocked',
+      'not_found',
+    ].contains(status);
   }
 
   Future<void> refreshUsage({
@@ -384,7 +327,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
     _refreshing = true;
 
-    if (showLoader && mounted && account == null) {
+    if (showLoader && account == null && mounted) {
       setState(() {
         loading = true;
         errorMessage = null;
@@ -392,7 +335,8 @@ class _UsageScreenState extends State<UsageScreen> {
     }
 
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs =
+          await SharedPreferences.getInstance();
 
       final id =
           prefs.getString('primenet_device_id') ?? '';
@@ -403,8 +347,6 @@ class _UsageScreenState extends State<UsageScreen> {
         );
       }
 
-      deviceId = id;
-
       final token = await _loadToken(prefs);
 
       if (token == null || token.isEmpty) {
@@ -413,14 +355,7 @@ class _UsageScreenState extends State<UsageScreen> {
         );
       }
 
-      sessionToken = token;
-
-      final result = await _request(
-        'GET',
-        '/api/client/session',
-        token: token,
-        id: id,
-      );
+      final result = await _getSession(id, token);
 
       final profile = _extractProfile(result);
 
@@ -430,15 +365,8 @@ class _UsageScreenState extends State<UsageScreen> {
         );
       }
 
-      if (_isAccountBlocked(profile)) {
-        await _clearUsageCache(prefs);
-
-        await prefs.remove('primenet_session_token');
-        await prefs.remove('primenet_token');
-        await prefs.setBool(
-          'primenet_trial_activated',
-          false,
-        );
+      if (_blocked(profile)) {
+        await _clearCache(prefs);
 
         if (!mounted) return;
 
@@ -452,24 +380,11 @@ class _UsageScreenState extends State<UsageScreen> {
         return;
       }
 
-      await _saveUsageCache(
+      await _saveCache(
         prefs,
         profile,
         id,
       );
-
-      final returnedToken = _findToken(result);
-
-      if (returnedToken != null &&
-          returnedToken.isNotEmpty &&
-          returnedToken != token) {
-        await prefs.setString(
-          'primenet_session_token',
-          returnedToken,
-        );
-
-        sessionToken = returnedToken;
-      }
 
       if (!mounted) return;
 
@@ -485,16 +400,20 @@ class _UsageScreenState extends State<UsageScreen> {
           .toString()
           .replaceFirst('Exception: ', '');
 
-      final invalidSession =
+      final invalid =
           message.contains('HTTP 401') ||
           message.contains('HTTP 403');
 
-      if (invalidSession) {
-        final prefs = await SharedPreferences.getInstance();
+      if (invalid) {
+        final prefs =
+            await SharedPreferences.getInstance();
 
-        await _clearUsageCache(prefs);
+        await _clearCache(prefs);
 
-        await prefs.remove('primenet_session_token');
+        await prefs.remove(
+          'primenet_session_token',
+        );
+
         await prefs.remove('primenet_token');
 
         await prefs.setBool(
@@ -521,165 +440,55 @@ class _UsageScreenState extends State<UsageScreen> {
     }
   }
 
-  Future<void> activateTrial(String code) async {
-    final cleanCode = code.trim().toUpperCase();
-
-    if (cleanCode.isEmpty ||
-        !cleanCode.startsWith('PRIME-')) {
-      _message('Enter a valid PRIME- trial code.');
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-
-    final id =
-        prefs.getString('primenet_device_id') ?? '';
-
-    if (id.isEmpty) {
-      _message(
-        'Device ID not found. Open Settings first.',
-      );
-      return;
-    }
-
-    if (!mounted) return;
-
-    setState(() {
-      activating = true;
-    });
-
-    try {
-      final result = await _request(
-        'POST',
-        '/api/client/trial/activate',
-        body: {
-          'trial_code': cleanCode,
-          'device_id': id,
-        },
-        id: id,
-      );
-
-      final returnedToken = _findToken(result);
-
-      if (returnedToken == null ||
-          returnedToken.isEmpty) {
-        throw Exception(
-          'The panel did not return a session token.',
-        );
-      }
-
-      await prefs.setString(
-        'primenet_trial_code',
-        cleanCode,
-      );
-
-      await prefs.setString(
-        'primenet_trial_activation',
-        jsonEncode(result),
-      );
-
-      await prefs.setString(
-        'primenet_session_token',
-        returnedToken,
-      );
-
-      await prefs.remove('primenet_token');
-
-      await prefs.setBool(
-        'primenet_trial_activated',
-        true,
-      );
-
-      await _clearUsageCache(prefs);
-
-      sessionToken = returnedToken;
-      deviceId = id;
-
-      if (!mounted) return;
-
-      _message(
-        result['message']?.toString() ??
-            'Account activation completed.',
-      );
-
-      await refreshUsage(showLoader: false);
-    } catch (error) {
-      if (!mounted) return;
-
-      _message(
-        error.toString().replaceFirst(
-          'Exception: ',
-          '',
-        ),
-        isError: true,
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          activating = false;
-        });
-      }
-    }
-  }
-
-  void _message(
-    String value, {
-    bool isError = false,
-  }) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(value),
-          backgroundColor:
-              isError ? Colors.red.shade900 : usagePanel,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-  }
-
   int _bytes(dynamic value) {
-    if (value is num) return value.toInt();
+    if (value is num) {
+      return value.toDouble().round();
+    }
 
     if (value == null) return 0;
 
-    final text = value.toString().trim().toUpperCase();
+    final raw = value
+        .toString()
+        .trim()
+        .toUpperCase()
+        .replaceAll(',', '');
 
     final match = RegExp(
       r'^([\d.]+)\s*(B|KB|MB|GB|TB)?$',
-    ).firstMatch(text);
+    ).firstMatch(raw);
 
-    if (match != null) {
-      final amount =
-          double.tryParse(match.group(1)!) ?? 0.0;
-
-      final unit = match.group(2) ?? 'B';
-
-      const multipliers = {
-        'B': 1,
-        'KB': 1024,
-        'MB': 1024 * 1024,
-        'GB': 1024 * 1024 * 1024,
-        'TB': 1024 * 1024 * 1024 * 1024,
-      };
-
-      return (amount * multipliers[unit]!).round();
+    if (match == null) {
+      return int.tryParse(raw) ?? 0;
     }
 
-    return int.tryParse(text) ?? 0;
+    final amount =
+        double.tryParse(match.group(1)!) ?? 0;
+
+    const factors = <String, double>{
+      'B': 1,
+      'KB': 1024,
+      'MB': 1048576,
+      'GB': 1073741824,
+      'TB': 1099511627776,
+    };
+
+    return (amount *
+            (factors[match.group(2) ?? 'B'] ?? 1))
+        .round();
   }
 
-  String formatBytes(dynamic value) {
-    final bytes = _bytes(value);
-
+  String _formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
 
-    const units = ['KB', 'MB', 'GB', 'TB'];
+    const units = [
+      'KB',
+      'MB',
+      'GB',
+      'TB',
+    ];
 
     double amount = bytes.toDouble();
-    int index = -1;
+    var index = -1;
 
     while (amount >= 1024 &&
         index < units.length - 1) {
@@ -692,7 +501,22 @@ class _UsageScreenState extends State<UsageScreen> {
     )} ${units[index]}';
   }
 
-  String formatExpiry(
+  dynamic _value(List<String> keys) {
+    if (account == null) return null;
+
+    for (final key in keys) {
+      final value = account![key];
+
+      if (value != null &&
+          value.toString().isNotEmpty) {
+        return value;
+      }
+    }
+
+    return null;
+  }
+
+  String _expiry(
     dynamic value, {
     bool time = false,
   }) {
@@ -704,12 +528,10 @@ class _UsageScreenState extends State<UsageScreen> {
     DateTime? date;
 
     if (value is num) {
-      final number = value.toInt();
+      final n = value.toInt();
 
       date = DateTime.fromMillisecondsSinceEpoch(
-        number > 9999999999
-            ? number
-            : number * 1000,
+        n > 9999999999 ? n : n * 1000,
         isUtc: true,
       );
     } else {
@@ -721,19 +543,23 @@ class _UsageScreenState extends State<UsageScreen> {
     final local = date.toLocal();
 
     if (time) {
-      final hour =
-          local.hour.toString().padLeft(2, '0');
-
-      final minute =
-          local.minute.toString().padLeft(2, '0');
-
-      return '$hour:$minute';
+      return '${local.hour.toString().padLeft(2, '0')}:'
+          '${local.minute.toString().padLeft(2, '0')}';
     }
 
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr',
-      'May', 'Jun', 'Jul', 'Aug',
-      'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
 
     return '${local.day} '
@@ -741,193 +567,219 @@ class _UsageScreenState extends State<UsageScreen> {
         '${local.year}';
   }
 
-  void showTrialDialog() {
+  void _message(
+    String message, {
+    bool error = false,
+  }) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor:
+              error ? Colors.red.shade900 : usagePanel,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  Future<void> _activate(String code) async {
+    final clean = code.trim().toUpperCase();
+
+    if (clean.isEmpty ||
+        !clean.startsWith('PRIME-')) {
+      _message(
+        'Enter a valid PRIME- trial code.',
+        error: true,
+      );
+      return;
+    }
+
+    final prefs =
+        await SharedPreferences.getInstance();
+
+    final id =
+        prefs.getString('primenet_device_id') ?? '';
+
+    if (id.isEmpty) {
+      _message(
+        'Device ID not found. Open Settings first.',
+        error: true,
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
+    setState(() => activating = true);
+
+    final client = HttpClient();
+
+    try {
+      final request = await client.postUrl(
+        Uri.parse(
+          '$baseUrl/api/client/trial/activate',
+        ),
+      );
+
+      request.headers
+        ..contentType = ContentType.json
+        ..set(
+          HttpHeaders.acceptHeader,
+          'application/json',
+        )
+        ..set('X-Device-Id', id)
+        ..set('X-Device-Platform', 'Android');
+
+      request.write(
+        jsonEncode({
+          'trial_code': clean,
+          'device_id': id,
+        }),
+      );
+
+      final response = await request.close();
+
+      final body =
+          await utf8.decoder.bind(response).join();
+
+      final decoded = jsonDecode(body);
+
+      if (decoded is! Map ||
+          response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        final message = decoded is Map
+            ? (decoded['message'] ??
+                decoded['error'] ??
+                'Activation failed.')
+            : 'Activation failed.';
+
+        throw Exception(message.toString());
+      }
+
+      final result =
+          Map<String, dynamic>.from(decoded);
+
+      final token = _findToken(result);
+
+      if (token == null || token.isEmpty) {
+        throw Exception(
+          'The panel did not return a session token.',
+        );
+      }
+
+      await prefs.setString(
+        'primenet_trial_code',
+        clean,
+      );
+
+      await prefs.setString(
+        'primenet_trial_activation',
+        jsonEncode(result),
+      );
+
+      await prefs.setString(
+        'primenet_session_token',
+        token,
+      );
+
+      await prefs.setBool(
+        'primenet_trial_activated',
+        true,
+      );
+
+      await _clearCache(prefs);
+
+      _message(
+        result['message']?.toString() ??
+            'Account activated.',
+      );
+
+      await refreshUsage(showLoader: false);
+    } catch (e) {
+      _message(
+        e.toString().replaceFirst(
+          'Exception: ',
+          '',
+        ),
+        error: true,
+      );
+    } finally {
+      client.close(force: true);
+
+      if (mounted) {
+        setState(() => activating = false);
+      }
+    }
+  }
+
+  void _showTrialDialog() {
     final controller = TextEditingController();
 
     showDialog<void>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: usagePanel,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(
-              color: usageBlue.withValues(alpha: 0.45),
-            ),
-          ),
-          title: const Text(
-            'Enter Trial Code',
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          content: TextField(
-            controller: controller,
-            textCapitalization:
-                TextCapitalization.characters,
-            style: const TextStyle(
-              color: Colors.white,
-            ),
-            decoration: InputDecoration(
-              hintText: 'PRIME-XXXXXXXX',
-              hintStyle: const TextStyle(
-                color: usageMuted,
-              ),
-              filled: true,
-              fillColor: usageNavy,
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(11),
-                borderSide: BorderSide(
-                  color: usageBlue.withValues(alpha: 0.5),
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(11),
-                borderSide: const BorderSide(
-                  color: usageCyan,
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () =>
-                  Navigator.pop(dialogContext),
-              child: const Text(
-                'CANCEL',
-                style: TextStyle(color: usageMuted),
-              ),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: usageBlue,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: activating
-                  ? null
-                  : () {
-                      final code = controller.text.trim();
-                      Navigator.pop(dialogContext);
-                      activateTrial(code);
-                    },
-              child: const Text('ACTIVATE'),
-            ),
-          ],
-        );
-      },
-    ).then((_) => controller.dispose());
-  }
-
-  Widget _card({
-    required Widget child,
-    EdgeInsets padding = const EdgeInsets.all(17),
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: padding,
-      decoration: BoxDecoration(
-        color: usagePanel,
-        borderRadius: BorderRadius.circular(17),
-        border: Border.all(
-          color: usageBlue.withValues(alpha: 0.22),
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: usagePanel,
+        title: const Text(
+          'Enter Trial Code',
+          style: TextStyle(color: Colors.white),
         ),
-      ),
-      child: child,
-    );
-  }
-
-  Widget _usageRing({
-    required int used,
-    required int quota,
-    required bool hasAccount,
-    required bool unlimited,
-  }) {
-    final double progress = quota > 0
-        ? (used / quota).clamp(0.0, 1.0).toDouble()
-        : 0.0;
-
-    return SizedBox(
-      width: 205,
-      height: 205,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          SizedBox(
-            width: 190,
-            height: 190,
-            child: CircularProgressIndicator(
-              value: hasAccount && !unlimited
-                  ? progress
-                  : 0.0,
-              strokeWidth: 11,
-              strokeCap: StrokeCap.round,
-              backgroundColor: const Color(0xFF263B56),
-              valueColor:
-                  const AlwaysStoppedAnimation<Color>(
-                usageCyan,
+        content: TextField(
+          controller: controller,
+          textCapitalization:
+              TextCapitalization.characters,
+          style: const TextStyle(
+            color: Colors.white,
+          ),
+          decoration: InputDecoration(
+            hintText: 'PRIME-XXXXXXXX',
+            hintStyle: const TextStyle(
+              color: usageMuted,
+            ),
+            filled: true,
+            fillColor: usageNavy,
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(11),
+              borderSide: BorderSide(
+                color: usageBlue.withValues(alpha: .5),
+              ),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(11),
+              borderSide: const BorderSide(
+                color: usageCyan,
               ),
             ),
           ),
-          SizedBox(
-            width: 165,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (loading && !hasAccount)
-                  const SizedBox(
-                    width: 25,
-                    height: 25,
-                    child: CircularProgressIndicator(
-                      color: usageCyan,
-                      strokeWidth: 2.5,
-                    ),
-                  )
-                else
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      hasAccount
-                          ? formatBytes(used)
-                          : '—',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 31,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 7),
-                Text(
-                  !hasAccount
-                      ? '/ —'
-                      : unlimited
-                          ? '/ Unlimited'
-                          : quota > 0
-                              ? '/ ${formatBytes(quota)}'
-                              : '/ Not set',
-                  style: const TextStyle(
-                    color: usageMuted,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text(
-                  'DATA USED',
-                  style: TextStyle(
-                    color: usageCyan,
-                    fontSize: 10,
-                    letterSpacing: 1.5,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext),
+            child: const Text(
+              'CANCEL',
+              style: TextStyle(color: usageMuted),
             ),
+          ),
+          ElevatedButton(
+            onPressed: activating
+                ? null
+                : () {
+                    final code = controller.text;
+                    Navigator.pop(dialogContext);
+                    _activate(code);
+                  },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: usageBlue,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('ACTIVATE'),
           ),
         ],
       ),
-    );
+    ).then((_) => controller.dispose());
   }
 
   Widget _expiryItem(
@@ -947,7 +799,7 @@ class _UsageScreenState extends State<UsageScreen> {
           color: usagePanel,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: usageBlue.withValues(alpha: 0.2),
+            color: usageBlue.withValues(alpha: .2),
           ),
         ),
         child: Column(
@@ -975,74 +827,94 @@ class _UsageScreenState extends State<UsageScreen> {
     );
   }
 
-  Widget _trialCard() {
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _usageRing({
+    required int used,
+    required int quota,
+    required bool hasAccount,
+    required bool unlimited,
+  }) {
+    final progress = quota > 0
+        ? (used / quota).clamp(0.0, 1.0)
+        : 0.0;
+
+    return SizedBox(
+      width: 205,
+      height: 205,
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.vpn_key_rounded,
-                color: usageGold,
-                size: 25,
+          SizedBox(
+            width: 190,
+            height: 190,
+            child: CircularProgressIndicator(
+              value: hasAccount && !unlimited
+                  ? progress
+                  : 0,
+              strokeWidth: 11,
+              strokeCap: StrokeCap.round,
+              backgroundColor:
+                  const Color(0xFF263B56),
+              valueColor:
+                  const AlwaysStoppedAnimation<Color>(
+                usageCyan,
               ),
-              const SizedBox(width: 11),
-              const Expanded(
-                child: Text(
-                  'Activate your account',
+            ),
+          ),
+          SizedBox(
+            width: 165,
+            child: Column(
+              mainAxisAlignment:
+                  MainAxisAlignment.center,
+              children: [
+                if (loading && !hasAccount)
+                  const SizedBox(
+                    width: 25,
+                    height: 25,
+                    child: CircularProgressIndicator(
+                      color: usageCyan,
+                      strokeWidth: 2.5,
+                    ),
+                  )
+                else
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      hasAccount
+                          ? _formatBytes(used)
+                          : '—',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 31,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 7),
+                Text(
+                  !hasAccount
+                      ? '/ —'
+                      : unlimited
+                          ? '/ Unlimited'
+                          : quota > 0
+                              ? '/ ${_formatBytes(quota)}'
+                              : '/ Not set',
+                  style: const TextStyle(
+                    color: usageMuted,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  'DATA USED',
                   style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
+                    color: usageCyan,
+                    fontSize: 10,
+                    letterSpacing: 1.5,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'Enter the trial code provided by your seller '
-            'to activate this device.',
-            style: TextStyle(
-              color: usageMuted,
-              fontSize: 12,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 15),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed:
-                  activating ? null : showTrialDialog,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: usageCyan,
-                side: BorderSide(
-                  color: usageCyan.withValues(alpha: 0.6),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  vertical: 12,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
-                ),
-              ),
-              child: activating
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        color: usageCyan,
-                        strokeWidth: 2,
-                      ),
-                    )
-                  : const Text(
-                      'ENTER TRIAL CODE',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+              ],
             ),
           ),
         ],
@@ -1052,15 +924,16 @@ class _UsageScreenState extends State<UsageScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final used = _bytes(accountValue([
+    final used = _bytes(_value([
       'traffic_used_bytes',
       'used_bytes',
       'upload_download_bytes',
       'total_used',
       'traffic_used',
+      'used',
     ]));
 
-    final quota = _bytes(accountValue([
+    final quota = _bytes(_value([
       'quota_bytes',
       'traffic_limit_bytes',
       'limit_bytes',
@@ -1068,7 +941,7 @@ class _UsageScreenState extends State<UsageScreen> {
       'traffic_limit',
     ]));
 
-    final expiry = accountValue([
+    final expiry = _value([
       'expires',
       'expiry',
       'expiry_date',
@@ -1077,15 +950,15 @@ class _UsageScreenState extends State<UsageScreen> {
     ]);
 
     final unlimited =
-        accountValue(['unlimited']) == true;
+        _value(['unlimited']) == true;
 
-    final status = accountValue([
+    final status = _value([
           'status',
           'account_status',
         ])?.toString() ??
         'Unknown';
 
-    final name = accountValue([
+    final name = _value([
           'name',
           'visible_name',
           'username',
@@ -1103,7 +976,8 @@ class _UsageScreenState extends State<UsageScreen> {
           backgroundColor: usagePanel,
           onRefresh: () => refreshUsage(),
           child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
+            physics:
+                const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               20,
               17,
@@ -1135,9 +1009,7 @@ class _UsageScreenState extends State<UsageScreen> {
                   ),
                 ],
               ),
-
               const SizedBox(height: 25),
-
               Center(
                 child: _usageRing(
                   used: used,
@@ -1146,9 +1018,7 @@ class _UsageScreenState extends State<UsageScreen> {
                   unlimited: unlimited,
                 ),
               ),
-
               const SizedBox(height: 20),
-
               if (hasAccount) ...[
                 Text(
                   name,
@@ -1170,10 +1040,20 @@ class _UsageScreenState extends State<UsageScreen> {
                   ),
                 ),
               ],
-
               if (!loading && errorMessage != null) ...[
                 const SizedBox(height: 20),
-                _card(
+                Container(
+                  padding: const EdgeInsets.all(17),
+                  decoration: BoxDecoration(
+                    color: usagePanel,
+                    borderRadius:
+                        BorderRadius.circular(17),
+                    border: Border.all(
+                      color: usageBlue.withValues(
+                        alpha: .22,
+                      ),
+                    ),
+                  ),
                   child: Column(
                     children: [
                       const Icon(
@@ -1212,36 +1092,120 @@ class _UsageScreenState extends State<UsageScreen> {
                   ),
                 ),
               ],
-
               const SizedBox(height: 22),
-
               Row(
                 children: [
                   _expiryItem(
                     'Expiry date',
                     hasAccount
-                        ? formatExpiry(expiry)
+                        ? _expiry(expiry)
                         : '—',
                   ),
                   _expiryItem(
                     'Expiry time',
                     hasAccount
-                        ? formatExpiry(
-                            expiry,
-                            time: true,
-                          )
+                        ? _expiry(expiry, time: true)
                         : '—',
                   ),
                 ],
               ),
-
               if (!hasAccount) ...[
                 const SizedBox(height: 22),
-                _trialCard(),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(17),
+                  decoration: BoxDecoration(
+                    color: usagePanel,
+                    borderRadius:
+                        BorderRadius.circular(17),
+                    border: Border.all(
+                      color: usageBlue.withValues(
+                        alpha: .22,
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment:
+                        CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.vpn_key_rounded,
+                            color: usageGold,
+                            size: 25,
+                          ),
+                          SizedBox(width: 11),
+                          Expanded(
+                            child: Text(
+                              'Activate your account',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Enter the trial code provided by your seller to activate this device.',
+                        style: TextStyle(
+                          color: usageMuted,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 15),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                          onPressed: activating
+                              ? null
+                              : _showTrialDialog,
+                          style:
+                              OutlinedButton.styleFrom(
+                            foregroundColor: usageCyan,
+                            side: BorderSide(
+                              color: usageCyan.withValues(
+                                alpha: .6,
+                              ),
+                            ),
+                            padding:
+                                const EdgeInsets.symmetric(
+                              vertical: 12,
+                            ),
+                            shape:
+                                RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(11),
+                            ),
+                          ),
+                          child: activating
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child:
+                                      CircularProgressIndicator(
+                                    color: usageCyan,
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text(
+                                  'ENTER TRIAL CODE',
+                                  style: TextStyle(
+                                    fontWeight:
+                                        FontWeight.bold,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
-
               const SizedBox(height: 30),
-
               const Center(
                 child: Text(
                   'CREATED BY - NELISEKA AND R.MUKHETHWA',
@@ -1249,7 +1213,7 @@ class _UsageScreenState extends State<UsageScreen> {
                   style: TextStyle(
                     color: usageMuted,
                     fontSize: 9,
-                    letterSpacing: 0.8,
+                    letterSpacing: .8,
                   ),
                 ),
               ),
