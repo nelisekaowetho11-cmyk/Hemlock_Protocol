@@ -22,14 +22,16 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color green = Color(0xFF00D99A);
   static const Color orange = Color(0xFFFFA52E);
 
-  static const String panelUrl = 'https://primenet-vpn.onrender.com';
-  static const String _cachedSessionKey = 'primenet_cached_session';
-  static const String _cachedTokenKey = 'primenet_cached_token';
+  static const String panelUrl =
+      'https://primenet-vpn.onrender.com';
+  static const String _cachedSessionKey =
+      'primenet_cached_session';
+  static const String _cachedTokenKey =
+      'primenet_cached_token';
 
   Timer? _refreshTimer;
   Timer? _clockTimer;
   Timer? _pingTimer;
-  Timer? _statsTimer;
 
   StreamSubscription<dynamic>? _statusSubscription;
   StreamSubscription<dynamic>? _statsSubscription;
@@ -42,9 +44,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _hasUnreadMessage = false;
   bool _refreshing = false;
   bool _sessionRejected = false;
-  bool _readingStats = false;
-
-  dynamic _latestStats;
+  bool _statsRequestRunning = false;
 
   String _deviceId = '';
   String _token = '';
@@ -62,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+
     _initializeHome();
 
     _clockTimer = Timer.periodic(
@@ -80,7 +81,6 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshTimer?.cancel();
     _clockTimer?.cancel();
     _pingTimer?.cancel();
-    _statsTimer?.cancel();
 
     _statusSubscription?.cancel();
     _statsSubscription?.cancel();
@@ -96,9 +96,21 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       _listenToVpn();
+
       await _loadCredentials();
       await _loadCachedSession();
       await _refreshSession(silent: true);
+
+      if (SingBox.instance.isConnected && mounted) {
+        setState(() {
+          _connected = true;
+          _connecting = false;
+          _connectionStartedAt ??= DateTime.now();
+        });
+
+        _readCurrentStats();
+        _schedulePing();
+      }
     } catch (e) {
       if (mounted && _config.isEmpty) {
         _showError('Initialization failed: $e');
@@ -121,7 +133,8 @@ class _HomeScreenState extends State<HomeScreen> {
         '';
 
     if (_token.isEmpty) {
-      final activation = prefs.getString('primenet_trial_activation');
+      final activation =
+          prefs.getString('primenet_trial_activation');
 
       if (activation != null && activation.isNotEmpty) {
         try {
@@ -182,9 +195,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final message =
-          (profile['custom_message'] ?? profile['note'] ?? '').toString();
+          (profile['custom_message'] ??
+                  profile['note'] ??
+                  '')
+              .toString();
 
-      final read = prefs.getBool('primenet_message_read') ?? false;
+      final read =
+          prefs.getBool('primenet_message_read') ?? false;
 
       if (!mounted) return;
 
@@ -212,7 +229,8 @@ class _HomeScreenState extends State<HomeScreen> {
       (status) {
         if (!mounted) return;
 
-        final name = status.toString().split('.').last.toLowerCase();
+        final name =
+            status.toString().split('.').last.toLowerCase();
 
         if (name == 'connected') {
           setState(() {
@@ -221,8 +239,8 @@ class _HomeScreenState extends State<HomeScreen> {
             _connectionStartedAt ??= DateTime.now();
           });
 
+          _readCurrentStats();
           _schedulePing();
-          _startStatsUpdates();
         } else if (name == 'connecting') {
           setState(() {
             _connecting = true;
@@ -242,13 +260,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _statsSubscription =
         SingBox.instance.watchConnectionStats().listen(
       (stats) {
-        _latestStats = stats;
-
-        if (_connected) {
-          _applyTrafficStats(stats);
-        }
+        _applyTrafficStats(stats);
       },
-      onError: (_) {},
+      onError: (e) {
+        debugPrint('PrimeNet traffic statistics error: $e');
+      },
     );
 
     _stateSubscription =
@@ -257,85 +273,100 @@ class _HomeScreenState extends State<HomeScreen> {
         if (!mounted) return;
 
         try {
-          final dynamic s = state;
-          final startedAt = s.startedAt;
+          final dynamic currentState = state;
+          final startedAt = currentState.startedAt;
 
           if (startedAt is DateTime &&
               startedAt != DateTime(1970)) {
             _connectionStartedAt = startedAt;
           }
+
+          final error = currentState.error;
+
+          if (error != null &&
+              error.toString().trim().isNotEmpty &&
+              !_connecting) {
+            _showError('VPN error: $error');
+          }
         } catch (_) {}
       },
-      onError: (_) {},
+      onError: (e) {
+        debugPrint('PrimeNet connection state error: $e');
+      },
     );
   }
 
-  void _startStatsUpdates() {
-    if (!mounted || !_connected) return;
-
-    _statsTimer?.cancel();
-
-    final previousStats = _latestStats;
-
-    if (previousStats != null) {
-      _applyTrafficStats(previousStats);
+  Future<void> _readCurrentStats() async {
+    if (!mounted ||
+        _statsRequestRunning ||
+        !SingBox.instance.isConnected) {
+      return;
     }
 
-    _readTrafficStats();
-
-    _statsTimer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => _readTrafficStats(),
-    );
-  }
-
-  Future<void> _readTrafficStats() async {
-    if (!mounted || !_connected || _readingStats) return;
-
-    _readingStats = true;
+    _statsRequestRunning = true;
 
     try {
       final stats = await SingBox.instance.getConnectionStats(
         timeout: const Duration(seconds: 3),
       );
 
-      if (!mounted || !_connected) return;
+      if (!mounted || !SingBox.instance.isConnected) return;
 
-      _latestStats = stats;
       _applyTrafficStats(stats);
-    } catch (_) {
-      // Keep the last valid reading if a sample is temporarily unavailable.
+    } catch (e) {
+      debugPrint('PrimeNet initial stats error: $e');
     } finally {
-      _readingStats = false;
+      _statsRequestRunning = false;
     }
   }
 
   void _applyTrafficStats(dynamic stats) {
-    if (!mounted || !_connected || stats == null) return;
+    if (!mounted || stats == null) return;
+
+    final tunnelIsConnected =
+        SingBox.instance.isConnected || _connected;
+
+    if (!tunnelIsConnected) return;
 
     try {
-      final dynamic s = stats;
+      final downloadBytesPerSecond =
+          _number(stats.downloadSpeed);
 
-      final download = _number(s.downloadSpeed);
-      final upload = _number(s.uploadSpeed);
+      final uploadBytesPerSecond =
+          _number(stats.uploadSpeed);
 
-      if (!download.isFinite || !upload.isFinite) return;
+      if (!downloadBytesPerSecond.isFinite ||
+          !uploadBytesPerSecond.isFinite) {
+        return;
+      }
 
-      final safeDownload = download < 0 ? 0.0 : download;
-      final safeUpload = upload < 0 ? 0.0 : upload;
+      final download = _formatSpeed(
+        downloadBytesPerSecond < 0
+            ? 0
+            : downloadBytesPerSecond,
+      );
 
-      final downloadText = _formatSpeed(safeDownload);
-      final uploadText = _formatSpeed(safeUpload);
+      final upload = _formatSpeed(
+        uploadBytesPerSecond < 0
+            ? 0
+            : uploadBytesPerSecond,
+      );
 
-      if (_download == downloadText && _upload == uploadText) {
+      if (_download == download &&
+          _upload == upload &&
+          _connected) {
         return;
       }
 
       setState(() {
-        _download = downloadText;
-        _upload = uploadText;
+        _connected = true;
+        _connecting = false;
+        _download = download;
+        _upload = upload;
       });
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('PrimeNet could not read traffic stats: $e');
+    }
   }
 
   void _showError(String message) {
@@ -354,10 +385,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     _pingTimer?.cancel();
-    _statsTimer?.cancel();
 
-    _latestStats = null;
-    _readingStats = false;
+    _statsRequestRunning = false;
 
     setState(() {
       _connecting = false;
@@ -383,11 +412,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (bytes < 1048576) {
-      return '${(bytes / 1024).toStringAsFixed(0)} KB/s';
+      return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
     }
 
     if (bytes < 1073741824) {
-      return '${(bytes / 1048576).toStringAsFixed(1)} MB/s';
+      return '${(bytes / 1048576).toStringAsFixed(2)} MB/s';
     }
 
     return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
@@ -395,8 +424,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _formatDuration(Duration duration) {
     final h = duration.inHours.toString().padLeft(2, '0');
-    final m = (duration.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    final m =
+        (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final s =
+        (duration.inSeconds % 60).toString().padLeft(2, '0');
 
     return '$h:$m:$s';
   }
@@ -409,8 +440,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (started == null) return;
 
     setState(() {
-      _connectionTime =
-          _formatDuration(DateTime.now().difference(started));
+      _connectionTime = _formatDuration(
+        DateTime.now().difference(started),
+      );
     });
   }
 
@@ -525,7 +557,9 @@ class _HomeScreenState extends State<HomeScreen> {
       'yes',
       'enabled',
       'active',
-    }.contains(value?.toString().trim().toLowerCase() ?? '');
+    }.contains(
+      value?.toString().trim().toLowerCase() ?? '',
+    );
   }
 
   String _firstString(
@@ -536,7 +570,8 @@ class _HomeScreenState extends State<HomeScreen> {
     for (final key in keys) {
       final value = data[key];
 
-      if (value != null && value.toString().trim().isNotEmpty) {
+      if (value != null &&
+          value.toString().trim().isNotEmpty) {
         return value.toString().trim();
       }
     }
@@ -590,7 +625,9 @@ class _HomeScreenState extends State<HomeScreen> {
         final decoded = jsonDecode(body);
 
         if (decoded is! Map) {
-          throw const FormatException('Invalid panel response.');
+          throw const FormatException(
+            'Invalid panel response.',
+          );
         }
 
         data = Map<String, dynamic>.from(decoded);
@@ -709,7 +746,8 @@ class _HomeScreenState extends State<HomeScreen> {
         'custom_message': data['custom_message'] ?? '',
         'expires': data['expires'] ?? '',
         'quota_bytes': data['quota_bytes'] ?? 0,
-        'traffic_used_bytes': data['traffic_used_bytes'] ?? 0,
+        'traffic_used_bytes':
+            data['traffic_used_bytes'] ?? 0,
       };
     }
 
@@ -752,7 +790,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final rawOutbounds =
         server['outbounds'] ?? data['outbounds'];
 
-    final suppliedOutbounds = <Map<String, dynamic>>[];
+    final suppliedOutbounds =
+        <Map<String, dynamic>>[];
 
     if (rawOutbounds is List) {
       for (final item in rawOutbounds) {
@@ -768,7 +807,8 @@ class _HomeScreenState extends State<HomeScreen> {
         (outbound['tag'] ?? 'primenet').toString();
 
     final hasMain = suppliedOutbounds.any(
-      (item) => (item['tag'] ?? '').toString() == mainTag,
+      (item) =>
+          (item['tag'] ?? '').toString() == mainTag,
     );
 
     if (!hasMain) {
@@ -1100,7 +1140,9 @@ class _HomeScreenState extends State<HomeScreen> {
         final type =
             (outbound['type'] ?? '').toString().toLowerCase();
 
-        if (type.isEmpty || type == 'direct' || type == 'block') {
+        if (type.isEmpty ||
+            type == 'direct' ||
+            type == 'block') {
           continue;
         }
 
@@ -1290,10 +1332,6 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    _statsTimer?.cancel();
-    _latestStats = null;
-    _readingStats = false;
-
     setState(() {
       _connecting = true;
       _connected = false;
@@ -1336,16 +1374,14 @@ class _HomeScreenState extends State<HomeScreen> {
         _buildConfiguration(latestConfig),
       );
 
-      final validationError =
-          await SingBox.instance.validateConfig(configuration);
+      // Validate the complete sing-box configuration.
+      await SingBox.instance.checkConfig(configuration);
 
-      if (validationError != null &&
-          validationError.toString().isNotEmpty) {
-        throw Exception(validationError);
-      }
-
+      // Do not let previously saved routing rules override
+      // the complete configuration supplied by the panel.
       await SingBox.instance.connect(
         configuration,
+        applyRules: false,
         timeout: const Duration(seconds: 45),
       );
 
@@ -1368,11 +1404,9 @@ class _HomeScreenState extends State<HomeScreen> {
       });
 
       if (connected) {
-        _startStatsUpdates();
+        _readCurrentStats();
         _schedulePing();
       } else {
-        _statsTimer?.cancel();
-
         _showError(
           'The VPN tunnel did not establish a connection.',
         );
@@ -1388,7 +1422,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _disconnect() async {
     _pingTimer?.cancel();
-    _statsTimer?.cancel();
 
     try {
       await SingBox.instance.disconnect();
