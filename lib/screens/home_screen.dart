@@ -139,7 +139,6 @@ class _HomeScreenState extends State<HomeScreen> {
       if (activation != null && activation.isNotEmpty) {
         try {
           final decoded = jsonDecode(activation);
-
           if (decoded is Map) {
             _token = _findToken(decoded);
           }
@@ -167,12 +166,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final raw = prefs.getString(_cachedSessionKey);
-
     if (raw == null || raw.isEmpty) return;
 
     try {
       final decoded = jsonDecode(raw);
-
       if (decoded is! Map) return;
 
       final normalized = _normalizeSession(
@@ -260,10 +257,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _statsSubscription =
         SingBox.instance.watchConnectionStats().listen(
       (stats) {
-        _applyTrafficStats(stats);
+        if (!mounted) return;
+
+        if (SingBox.instance.isConnected || _connected) {
+          _applyTrafficStats(stats);
+        }
       },
       onError: (e) {
-        debugPrint('PrimeNet traffic statistics error: $e');
+        debugPrint('PrimeNet statistics error: $e');
       },
     );
 
@@ -323,33 +324,22 @@ class _HomeScreenState extends State<HomeScreen> {
   void _applyTrafficStats(dynamic stats) {
     if (!mounted || stats == null) return;
 
-    final tunnelIsConnected =
-        SingBox.instance.isConnected || _connected;
-
-    if (!tunnelIsConnected) return;
+    if (!SingBox.instance.isConnected && !_connected) return;
 
     try {
-      final downloadBytesPerSecond =
-          _number(stats.downloadSpeed);
+      final downloadBytes = _number(stats.downloadSpeed);
+      final uploadBytes = _number(stats.uploadSpeed);
 
-      final uploadBytesPerSecond =
-          _number(stats.uploadSpeed);
-
-      if (!downloadBytesPerSecond.isFinite ||
-          !uploadBytesPerSecond.isFinite) {
+      if (!downloadBytes.isFinite || !uploadBytes.isFinite) {
         return;
       }
 
       final download = _formatSpeed(
-        downloadBytesPerSecond < 0
-            ? 0
-            : downloadBytesPerSecond,
+        downloadBytes < 0 ? 0 : downloadBytes,
       );
 
       final upload = _formatSpeed(
-        uploadBytesPerSecond < 0
-            ? 0
-            : uploadBytesPerSecond,
+        uploadBytes < 0 ? 0 : uploadBytes,
       );
 
       if (_download == download &&
@@ -365,7 +355,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _upload = upload;
       });
     } catch (e) {
-      debugPrint('PrimeNet could not read traffic stats: $e');
+      debugPrint('PrimeNet traffic reading error: $e');
     }
   }
 
@@ -385,7 +375,6 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     _pingTimer?.cancel();
-
     _statsRequestRunning = false;
 
     setState(() {
@@ -402,7 +391,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   double _number(dynamic value) {
     if (value is num) return value.toDouble();
-
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
@@ -436,7 +424,6 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted || (!_connecting && !_connected)) return;
 
     final started = _connectionStartedAt;
-
     if (started == null) return;
 
     setState(() {
@@ -478,7 +465,6 @@ class _HomeScreenState extends State<HomeScreen> {
           _pingRunning = false;
         });
       }
-
       return;
     }
 
@@ -539,7 +525,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (nested is Map) {
         final found = _findToken(nested);
-
         if (found.isNotEmpty) return found;
       }
     }
@@ -675,6 +660,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  bool _supportedType(String type) =>
+      const {
+        'vless',
+        'vmess',
+        'trojan',
+        'shadowsocks',
+      }.contains(type.toLowerCase());
+
   Map<String, dynamic>? _findVpnOutbound(
     Map<String, dynamic> server,
     Map<String, dynamic> data,
@@ -682,12 +675,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final direct = server['outbound'];
 
     if (direct is Map) {
-      return Map<String, dynamic>.from(direct);
+      final item = Map<String, dynamic>.from(direct);
+      final type =
+          (item['type'] ?? '').toString().toLowerCase();
+
+      if (_supportedType(type)) return item;
     }
 
     final candidates = <dynamic>[
       server['outbounds'],
       data['outbounds'],
+      if (data['config'] is Map)
+        (data['config'] as Map)['outbounds'],
     ];
 
     for (final candidate in candidates) {
@@ -725,14 +724,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return null;
   }
-
-  bool _supportedType(String type) =>
-      const {
-        'vless',
-        'vmess',
-        'trojan',
-        'shadowsocks',
-      }.contains(type);
 
   Map<String, dynamic>? _normalizeSession(
     Map<String, dynamic> data,
@@ -781,14 +772,41 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
+    if (server == null && data['outbounds'] is List) {
+      server = data;
+    }
+
     if (server == null) return null;
+
+    final fullConfigCandidate =
+        data['singbox_config'] ??
+        data['full_config'] ??
+        (data['config'] is Map &&
+                (data['config'] as Map).containsKey('inbounds')
+            ? data['config']
+            : null);
+
+    Map<String, dynamic>? fullConfig;
+
+    if (fullConfigCandidate is Map &&
+        fullConfigCandidate['inbounds'] is List &&
+        fullConfigCandidate['outbounds'] is List) {
+      fullConfig =
+          Map<String, dynamic>.from(fullConfigCandidate);
+    }
 
     final outbound = _findVpnOutbound(server, data);
 
-    if (outbound == null) return null;
+    if (outbound == null && fullConfig == null) {
+      return null;
+    }
 
     final rawOutbounds =
-        server['outbounds'] ?? data['outbounds'];
+        server['outbounds'] ??
+        data['outbounds'] ??
+        (data['config'] is Map
+            ? (data['config'] as Map)['outbounds']
+            : null);
 
     final suppliedOutbounds =
         <Map<String, dynamic>>[];
@@ -803,33 +821,38 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    final mainTag =
-        (outbound['tag'] ?? 'primenet').toString();
+    if (outbound != null) {
+      final outboundTag =
+          (outbound['tag'] ?? 'primenet').toString();
 
-    final hasMain = suppliedOutbounds.any(
-      (item) =>
-          (item['tag'] ?? '').toString() == mainTag,
-    );
+      final exists = suppliedOutbounds.any(
+        (item) =>
+            (item['tag'] ?? '').toString() == outboundTag,
+      );
 
-    if (!hasMain) {
-      suppliedOutbounds.add(outbound);
+      if (!exists) {
+        suppliedOutbounds.add(outbound);
+      }
     }
+
+    final mainTag =
+        (outbound?['tag'] ?? 'primenet').toString();
 
     final serverAddress = _firstString(
       server,
       ['server', 'address', 'server_address'],
-      (outbound['server'] ?? '').toString(),
+      (outbound?['server'] ?? '').toString(),
     );
 
     final serverPort = server['server_port'] ??
         server['port'] ??
-        outbound['server_port'] ??
+        outbound?['server_port'] ??
         '';
 
     final protocol = _firstString(
       server,
       ['protocol'],
-      (outbound['type'] ?? '').toString(),
+      (outbound?['type'] ?? '').toString(),
     );
 
     final config = <String, dynamic>{
@@ -840,6 +863,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'outbounds': suppliedOutbounds,
       'tag': mainTag,
       'can_connect': canConnect,
+      if (fullConfig != null) 'full_config': fullConfig,
     };
 
     return {
@@ -906,7 +930,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final profile = _account['profile'];
-
     if (profile is! Map) return false;
 
     final status =
@@ -950,7 +973,6 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) {
           setState(() => _loading = false);
         }
-
         return;
       }
 
@@ -1029,65 +1051,65 @@ class _HomeScreenState extends State<HomeScreen> {
   ]) =>
       (data[key] ?? fallback).toString().trim();
 
-  Map<String, dynamic> _buildOutbound(
+  List<Map<String, dynamic>> _preparePanelOutbounds(
     Map<String, dynamic> config,
   ) {
-    final supplied = config['outbound'];
+    final main = config['outbound'];
 
-    if (supplied is! Map) {
+    if (main is! Map) {
       throw Exception(
-        'The panel did not provide a VPN outbound configuration.',
+        'The panel did not provide a VPN outbound.',
       );
     }
 
-    final outbound = Map<String, dynamic>.from(supplied);
+    final mainOutbound =
+        Map<String, dynamic>.from(main);
 
-    if ((outbound['tag'] ?? '').toString().trim().isEmpty) {
-      outbound['tag'] = 'primenet';
-    }
+    final mainType =
+        (mainOutbound['type'] ?? '').toString().toLowerCase();
 
-    final type =
-        (outbound['type'] ?? '').toString().toLowerCase();
-
-    if (!_supportedType(type)) {
+    if (!_supportedType(mainType)) {
       throw Exception(
-        'Unsupported panel outbound type: $type',
+        'Unsupported panel VPN protocol: $mainType',
       );
     }
 
-    if ((outbound['server'] ?? '').toString().trim().isEmpty) {
-      throw Exception('Panel VPN server address is missing.');
-    }
+    final server =
+        (mainOutbound['server'] ?? '').toString().trim();
 
     final port = int.tryParse(
-      (outbound['server_port'] ?? '').toString(),
+      (mainOutbound['server_port'] ?? '').toString(),
     );
+
+    if (server.isEmpty) {
+      throw Exception('Panel VPN server address is missing.');
+    }
 
     if (port == null || port < 1 || port > 65535) {
       throw Exception('Panel VPN server port is invalid.');
     }
 
-    if (type == 'vless' || type == 'vmess') {
-      final uuid = (outbound['uuid'] ??
-              outbound['id'] ??
-              outbound['password'] ??
+    if (mainType == 'vless' || mainType == 'vmess') {
+      final uuid = (mainOutbound['uuid'] ??
+              mainOutbound['id'] ??
+              mainOutbound['password'] ??
               '')
           .toString()
           .trim();
 
       if (uuid.isEmpty) {
         throw Exception(
-          'Panel returned missing $type credentials.',
+          'Panel returned missing $mainType credentials.',
         );
       }
 
-      outbound['uuid'] = uuid;
+      mainOutbound['uuid'] = uuid;
     }
 
-    if (type == 'trojan') {
-      final password = (outbound['password'] ??
-              outbound['uuid'] ??
-              outbound['secret'] ??
+    if (mainType == 'trojan') {
+      final password = (mainOutbound['password'] ??
+              mainOutbound['uuid'] ??
+              mainOutbound['secret'] ??
               '')
           .toString();
 
@@ -1097,14 +1119,17 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      outbound['password'] = password;
+      mainOutbound['password'] = password;
     }
 
-    if (type == 'shadowsocks') {
-      final method = (outbound['method'] ?? '').toString();
+    if (mainType == 'shadowsocks') {
+      final method =
+          (mainOutbound['method'] ?? '').toString();
 
       final password =
-          (outbound['password'] ?? outbound['secret'] ?? '')
+          (mainOutbound['password'] ??
+                  mainOutbound['secret'] ??
+                  '')
               .toString();
 
       if (method.isEmpty || password.isEmpty) {
@@ -1113,26 +1138,27 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      outbound['password'] = password;
+      mainOutbound['password'] = password;
     }
 
-    return outbound;
-  }
-
-  List<Map<String, dynamic>> _buildOutbounds(
-    Map<String, dynamic> config,
-    Map<String, dynamic> mainOutbound,
-  ) {
-    final result = <Map<String, dynamic>>[];
-    final seenTags = <String>{};
+    if ((mainOutbound['tag'] ?? '').toString().trim().isEmpty) {
+      mainOutbound['tag'] = 'primenet';
+    }
 
     final mainTag =
-        (mainOutbound['tag'] ?? 'primenet').toString();
+        mainOutbound['tag'].toString();
+
+    final result = <Map<String, dynamic>>[];
+    final seenTags = <String>{};
 
     final raw = config['outbounds'];
 
     if (raw is List) {
+      var index = 0;
+
       for (final item in raw) {
+        index++;
+
         if (item is! Map) continue;
 
         final outbound = Map<String, dynamic>.from(item);
@@ -1150,23 +1176,21 @@ class _HomeScreenState extends State<HomeScreen> {
 
         if (tag.isEmpty) {
           tag = type == 'http' || type == 'socks'
-              ? 'prime-proxy'
-              : 'primenet';
+              ? 'prime-proxy-$index'
+              : 'prime-outbound-$index';
 
           outbound['tag'] = tag;
         }
 
-        if (tag == mainTag) continue;
-
-        if (seenTags.add(tag)) {
-          result.add(outbound);
+        if (tag == mainTag || !seenTags.add(tag)) {
+          continue;
         }
+
+        result.add(outbound);
       }
     }
 
     result.add(mainOutbound);
-    result.add({'type': 'direct', 'tag': 'direct'});
-    result.add({'type': 'block', 'tag': 'block'});
 
     final availableTags = result
         .map((item) => (item['tag'] ?? '').toString())
@@ -1178,74 +1202,123 @@ class _HomeScreenState extends State<HomeScreen> {
     if (detour.isNotEmpty &&
         !availableTags.contains(detour)) {
       throw Exception(
-        'The panel configuration requires proxy "$detour", '
-        'but did not send that proxy outbound.',
+        'The panel requires proxy "$detour", '
+        'but did not provide its outbound.',
       );
     }
 
     return result;
   }
 
-  Map<String, dynamic> _buildConfiguration(
-    Map<String, dynamic> config,
-  ) {
-    final outbound = _buildOutbound(config);
+  Future<void> _connect() async {
+    if (_connecting) return;
 
-    final tag =
-        (outbound['tag'] ?? 'primenet').toString();
+    if (_connected || SingBox.instance.isConnected) {
+      await _disconnect();
+      return;
+    }
 
-    final outbounds = _buildOutbounds(
-      config,
-      outbound,
-    );
+    if (_loading && _config.isEmpty) {
+      _showError('Your VPN account is still loading.');
+      return;
+    }
 
-    return {
-      'log': {
-        'level': 'warn',
-        'timestamp': false,
-      },
-      'dns': {
-        'servers': [
-          {
-            'type': 'udp',
-            'tag': 'remote-dns',
-            'server': '1.1.1.1',
-            'server_port': 53,
-            'detour': tag,
-          },
-          {
-            'type': 'local',
-            'tag': 'local-dns',
-          },
-        ],
-        'final': 'remote-dns',
-      },
-      'inbounds': [
-        {
-          'type': 'tun',
-          'tag': 'tun-in',
-          'interface_name': 'tun0',
-          'address': [
-            '172.19.0.1/30',
-            'fdfe:dcba:9876::1/126',
-          ],
-          'auto_route': true,
-          'strict_route': true,
-          'stack': 'mixed',
-        },
-      ],
-      'outbounds': outbounds,
-      'route': {
-        'rules': [
-          {
-            'protocol': 'dns',
-            'action': 'hijack-dns',
-          },
-        ],
-        'auto_detect_interface': true,
-        'final': tag,
-      },
-    };
+    setState(() {
+      _connecting = true;
+      _connected = false;
+      _connectionStartedAt = null;
+      _connectionTime = '00:00:00';
+      _download = '0 KB/s';
+      _upload = '0 KB/s';
+      _ping = '-- ms';
+      _pingRunning = false;
+    });
+
+    _pingTimer?.cancel();
+
+    try {
+      final session = await _getSessionForConnection();
+
+      final profile = session['profile'];
+
+      if (profile is! Map) {
+        throw Exception('The saved account profile is invalid.');
+      }
+
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      final canConnect = session['can_connect'] == true ||
+          _asBool(profile['can_connect']);
+
+      if (!canConnect || !_isActiveStatus(status)) {
+        throw Exception(
+          'Your account is not active according to the panel.',
+        );
+      }
+
+      final latestConfig = Map<String, dynamic>.from(
+        session['config'] as Map,
+      );
+
+      final fullConfig = latestConfig['full_config'];
+
+      if (fullConfig is Map) {
+        final fullConfigJson = jsonEncode(fullConfig);
+
+        await SingBox.instance.checkConfig(fullConfigJson);
+
+        await SingBox.instance.connect(
+          fullConfigJson,
+          applyRules: false,
+          timeout: const Duration(seconds: 60),
+        );
+      } else {
+        final outbounds =
+            _preparePanelOutbounds(latestConfig);
+
+        final mainOutbound =
+            Map<String, dynamic>.from(
+          latestConfig['outbound'] as Map,
+        );
+
+        final mainTag =
+            (mainOutbound['tag'] ?? 'primenet').toString();
+
+        final panelOutboundJson = jsonEncode(outbounds);
+
+        await SingBox.instance.connect(
+          panelOutboundJson,
+          selectedTag: mainTag,
+          timeout: const Duration(seconds: 60),
+        );
+      }
+
+      if (!mounted) return;
+
+      if (!SingBox.instance.isConnected) {
+        throw Exception(
+          'The sing-box tunnel did not reach connected state.',
+        );
+      }
+
+      setState(() {
+        _config = latestConfig;
+        _account = session;
+        _connected = true;
+        _connecting = false;
+        _connectionStartedAt = DateTime.now();
+      });
+
+      await _readCurrentStats();
+      _schedulePing();
+    } on _SessionRejectedException catch (e) {
+      _resetConnection();
+      _showError(e.message);
+    } catch (e) {
+      _resetConnection();
+      _showError('Connection failed: $e');
+    }
   }
 
   Future<Map<String, dynamic>> _getSessionForConnection() async {
@@ -1258,7 +1331,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       throw Exception(
         'Saved account credentials are missing. '
-        'Open Settings and check activation.',
+        'Check account activation in Settings.',
       );
     }
 
@@ -1316,107 +1389,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       rethrow;
-    }
-  }
-
-  Future<void> _connect() async {
-    if (_connecting) return;
-
-    if (_connected) {
-      await _disconnect();
-      return;
-    }
-
-    if (_loading && _config.isEmpty) {
-      _showError('Your VPN account is still loading.');
-      return;
-    }
-
-    setState(() {
-      _connecting = true;
-      _connected = false;
-      _connectionStartedAt = null;
-      _connectionTime = '00:00:00';
-      _download = '0 KB/s';
-      _upload = '0 KB/s';
-      _ping = '-- ms';
-      _pingRunning = false;
-    });
-
-    _pingTimer?.cancel();
-
-    try {
-      final session = await _getSessionForConnection();
-
-      final profile = session['profile'];
-
-      if (profile is! Map) {
-        throw Exception('The saved account profile is invalid.');
-      }
-
-      final status =
-          (profile['status'] ?? '').toString().toLowerCase();
-
-      final canConnect = session['can_connect'] == true ||
-          _asBool(profile['can_connect']);
-
-      if (!canConnect || !_isActiveStatus(status)) {
-        throw Exception(
-          'Your account is not active according to the panel session.',
-        );
-      }
-
-      final latestConfig = Map<String, dynamic>.from(
-        session['config'] as Map,
-      );
-
-      final configuration = jsonEncode(
-        _buildConfiguration(latestConfig),
-      );
-
-      // Validate the complete sing-box configuration.
-      await SingBox.instance.checkConfig(configuration);
-
-      // Do not let previously saved routing rules override
-      // the complete configuration supplied by the panel.
-      await SingBox.instance.connect(
-        configuration,
-        applyRules: false,
-        timeout: const Duration(seconds: 45),
-      );
-
-      if (!mounted) return;
-
-      final connected = SingBox.instance.isConnected;
-
-      setState(() {
-        _config = latestConfig;
-        _account = session;
-        _connected = connected;
-        _connecting = false;
-
-        if (connected) {
-          _connectionStartedAt = DateTime.now();
-        } else {
-          _connectionStartedAt = null;
-          _connectionTime = '00:00:00';
-        }
-      });
-
-      if (connected) {
-        _readCurrentStats();
-        _schedulePing();
-      } else {
-        _showError(
-          'The VPN tunnel did not establish a connection.',
-        );
-      }
-    } on _SessionRejectedException catch (e) {
-      _resetConnection();
-      _showError(e.message);
-    } catch (e) {
-      _resetConnection();
-      _showError('Connection failed: $e');
     }
   }
 
@@ -1785,7 +1757,6 @@ class _HomeScreenState extends State<HomeScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final height = constraints.maxHeight;
-
             final circleSize =
                 (height * 0.27).clamp(150.0, 200.0);
 
