@@ -1673,12 +1673,11 @@ class _HomeScreenState extends State<HomeScreen> {
           timeout: const Duration(seconds: 3),
         );
 
-        if (stats != null) {
-          _pendingUploadTotal =
-              _totalBytes(stats.uploadTotal);
-          _pendingDownloadTotal =
-              _totalBytes(stats.downloadTotal);
-        }
+        // getConnectionStats returns a non-null result.
+        _pendingUploadTotal =
+            _totalBytes(stats.uploadTotal);
+        _pendingDownloadTotal =
+            _totalBytes(stats.downloadTotal);
       } catch (e) {
         debugPrint('PrimeNet final stats read error: $e');
       }
