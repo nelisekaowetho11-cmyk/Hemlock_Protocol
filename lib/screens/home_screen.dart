@@ -32,6 +32,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _refreshTimer;
   Timer? _clockTimer;
   Timer? _pingTimer;
+  Timer? _usageReportTimer;
 
   StreamSubscription<dynamic>? _statusSubscription;
   StreamSubscription<dynamic>? _statsSubscription;
@@ -46,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _sessionRejected = false;
   bool _statsRequestRunning = false;
   bool _usageReportRunning = false;
+  bool _usageReportQueued = false;
 
   String _deviceId = '';
   String _token = '';
@@ -55,12 +57,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String _ping = '-- ms';
   String _customMessage = '';
 
-  // One unique ID for each VPN tunnel session.
   String _usageSessionId = '';
 
-  // Latest cumulative totals waiting to be reported.
   int _pendingUploadTotal = 0;
   int _pendingDownloadTotal = 0;
+
+  Completer<void>? _usageReportCompleter;
 
   Map<String, dynamic> _account = {};
   Map<String, dynamic> _config = {};
@@ -89,6 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshTimer?.cancel();
     _clockTimer?.cancel();
     _pingTimer?.cancel();
+    _usageReportTimer?.cancel();
 
     _statusSubscription?.cancel();
     _statsSubscription?.cancel();
@@ -122,7 +125,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _connectionStartedAt ??= DateTime.now();
         });
 
-        _readCurrentStats();
+        await _readCurrentStats();
         _schedulePing();
       }
     } catch (e) {
@@ -205,11 +208,10 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
-      final message =
-          (profile['custom_message'] ??
-                  profile['note'] ??
-                  '')
-              .toString();
+      final message = (profile['custom_message'] ??
+              profile['note'] ??
+              '')
+          .toString();
 
       final read =
           prefs.getBool('primenet_message_read') ?? false;
@@ -360,10 +362,8 @@ class _HomeScreenState extends State<HomeScreen> {
         uploadBytes < 0 ? 0 : uploadBytes,
       );
 
-      final uploadTotal =
-          _totalBytes(stats.uploadTotal);
-      final downloadTotal =
-          _totalBytes(stats.downloadTotal);
+      final uploadTotal = _totalBytes(stats.uploadTotal);
+      final downloadTotal = _totalBytes(stats.downloadTotal);
 
       if (uploadTotal >= 0 && downloadTotal >= 0) {
         _pendingUploadTotal = uploadTotal;
@@ -373,7 +373,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _usageSessionId = _newUsageSessionId();
         }
 
-        unawaited(_sendUsageTotals());
+        _scheduleUsageReport();
       }
 
       if (_download == download &&
@@ -393,8 +393,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _scheduleUsageReport() {
+    if (_usageReportTimer?.isActive ?? false) return;
+
+    _usageReportTimer = Timer(
+      const Duration(seconds: 10),
+      () {
+        _usageReportTimer = null;
+        unawaited(_sendUsageTotals());
+      },
+    );
+  }
+
   int _totalBytes(dynamic value) {
     if (value is int) return value < 0 ? 0 : value;
+
     if (value is num) {
       if (!value.isFinite || value < 0) return 0;
       return value.toInt();
@@ -415,127 +428,190 @@ class _HomeScreenState extends State<HomeScreen> {
     return decimal.toInt();
   }
 
-  Future<void> _sendUsageTotals() async {
-    if (_usageReportRunning ||
-        _deviceId.isEmpty ||
+  Future<void> _sendUsageTotals({bool force = false}) async {
+    if (_deviceId.isEmpty ||
         _token.isEmpty ||
         _usageSessionId.isEmpty ||
         (!SingBox.instance.isConnected && !_connected)) {
       return;
     }
 
+    if (_usageReportRunning) {
+      _usageReportQueued = true;
+
+      final running = _usageReportCompleter;
+
+      if (running != null) {
+        try {
+          await running.future.timeout(
+            const Duration(seconds: 30),
+          );
+        } catch (_) {}
+      }
+
+      if (force || _usageReportQueued) {
+        if (mounted &&
+            (SingBox.instance.isConnected || _connected)) {
+          return _sendUsageTotals(force: force);
+        }
+      }
+
+      return;
+    }
+
     _usageReportRunning = true;
+    _usageReportCompleter = Completer<void>();
 
     try {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 20)
-        ..idleTimeout = const Duration(seconds: 20);
+      var attempts = 0;
 
-      try {
-        final uri = Uri.parse('$panelUrl/api/client/usage');
-
-        final request = await client.postUrl(uri).timeout(
-              const Duration(seconds: 25),
-            );
-
-        request.headers.set(
-          HttpHeaders.contentTypeHeader,
-          'application/json',
-        );
-        request.headers.set(
-          HttpHeaders.acceptHeader,
-          'application/json',
-        );
-        request.headers.set('X-Device-Id', _deviceId);
-        request.headers.set('X-Device-Name', 'Android device');
-        request.headers.set(
-          'X-Device-Platform',
-          Platform.operatingSystem,
-        );
-        request.headers.set(
-          HttpHeaders.authorizationHeader,
-          'Bearer $_token',
-        );
+      do {
+        attempts++;
+        _usageReportQueued = false;
 
         final sentUpload = _pendingUploadTotal;
         final sentDownload = _pendingDownloadTotal;
+        final sentSessionId = _usageSessionId;
 
-        request.write(jsonEncode({
-          'device_id': _deviceId,
-          'session_id': _usageSessionId,
-          'upload_total': sentUpload,
-          'download_total': sentDownload,
-        }));
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 8)
+          ..idleTimeout = const Duration(seconds: 10);
 
-        final response = await request.close().timeout(
-              const Duration(seconds: 25),
+        var successful = false;
+
+        try {
+          final uri = Uri.parse('$panelUrl/api/client/usage');
+
+          final request = await client.postUrl(uri).timeout(
+                const Duration(seconds: 12),
+              );
+
+          request.headers.set(
+            HttpHeaders.contentTypeHeader,
+            'application/json',
+          );
+          request.headers.set(
+            HttpHeaders.acceptHeader,
+            'application/json',
+          );
+          request.headers.set('X-Device-Id', _deviceId);
+          request.headers.set(
+            'X-Device-Name',
+            'Android device',
+          );
+          request.headers.set(
+            'X-Device-Platform',
+            Platform.operatingSystem,
+          );
+          request.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer $_token',
+          );
+
+          request.write(jsonEncode({
+            'device_id': _deviceId,
+            'session_id': sentSessionId,
+            'upload_total': sentUpload,
+            'download_total': sentDownload,
+          }));
+
+          final response = await request.close().timeout(
+                const Duration(seconds: 15),
+              );
+
+          final body = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 10));
+
+          if (response.statusCode == 401 ||
+              response.statusCode == 403) {
+            debugPrint(
+              'PrimeNet usage report rejected: '
+              'HTTP ${response.statusCode} $body',
             );
+          } else if (response.statusCode < 200 ||
+              response.statusCode >= 300) {
+            debugPrint(
+              'PrimeNet usage report failed: '
+              'HTTP ${response.statusCode} $body',
+            );
+          } else {
+            successful = true;
 
-        final body = await response
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 20));
+            try {
+              final decoded = jsonDecode(body);
 
-        if (response.statusCode == 401 ||
-            response.statusCode == 403) {
-          debugPrint(
-            'PrimeNet usage report rejected: HTTP '
-            '${response.statusCode} $body',
-          );
-        } else if (response.statusCode < 200 ||
-            response.statusCode >= 300) {
-          debugPrint(
-            'PrimeNet usage report failed: HTTP '
-            '${response.statusCode} $body',
-          );
-        } else {
-          try {
-            final decoded = jsonDecode(body);
+              if (decoded is Map) {
+                final used = decoded['traffic_used_bytes'];
 
-            if (decoded is Map) {
-              final used = decoded['traffic_used_bytes'];
+                if (used != null && mounted) {
+                  final profile = _account['profile'];
 
-              if (used != null && mounted) {
-                final profile = _account['profile'];
+                  if (profile is Map) {
+                    final updatedProfile =
+                        Map<String, dynamic>.from(profile);
 
-                if (profile is Map) {
-                  final updatedProfile =
-                      Map<String, dynamic>.from(profile);
+                    updatedProfile['traffic_used_bytes'] = used;
 
-                  updatedProfile['traffic_used_bytes'] = used;
+                    setState(() {
+                      _account['profile'] = updatedProfile;
+                    });
+                  }
+                }
 
-                  setState(() {
-                    _account['profile'] = updatedProfile;
-                  });
+                if (decoded['quota_reached'] == true ||
+                    decoded['can_connect'] == false) {
+                  debugPrint(
+                    'PrimeNet account quota has been reached.',
+                  );
                 }
               }
-
-              if (decoded['quota_reached'] == true ||
-                  decoded['can_connect'] == false) {
-                debugPrint(
-                  'PrimeNet account quota has been reached.',
-                );
-              }
+            } catch (e) {
+              debugPrint(
+                'PrimeNet usage response parsing error: $e',
+              );
             }
-          } catch (e) {
-            debugPrint(
-              'PrimeNet usage response parsing error: $e',
-            );
           }
+        } finally {
+          client.close(force: true);
         }
-      } finally {
-        client.close(force: true);
-      }
+
+        if (!successful) {
+          break;
+        }
+
+        final newerTotals =
+            _pendingUploadTotal != sentUpload ||
+            _pendingDownloadTotal != sentDownload;
+
+        if (newerTotals) {
+          _usageReportQueued = true;
+        }
+
+        if (!_usageReportQueued ||
+            attempts >= 2 ||
+            (!SingBox.instance.isConnected && !_connected)) {
+          break;
+        }
+      } while (_usageReportQueued);
     } catch (e) {
       debugPrint('PrimeNet usage reporting error: $e');
     } finally {
       _usageReportRunning = false;
 
-      // If newer statistics arrived during the request,
-      // send the latest cumulative totals as well.
-      if (mounted &&
+      final completer = _usageReportCompleter;
+      _usageReportCompleter = null;
+
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+
+      if (_usageReportQueued &&
+          mounted &&
           (SingBox.instance.isConnected || _connected)) {
-        // The next statistics update will retry if necessary.
+        _usageReportQueued = false;
+        _scheduleUsageReport();
       }
     }
   }
@@ -556,6 +632,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
 
     _pingTimer?.cancel();
+    _usageReportTimer?.cancel();
+
     _statsRequestRunning = false;
 
     setState(() {
@@ -572,6 +650,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _usageSessionId = '';
     _pendingUploadTotal = 0;
     _pendingDownloadTotal = 0;
+    _usageReportQueued = false;
   }
 
   double _number(dynamic value) {
@@ -751,14 +830,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<Map<String, dynamic>> _request(String path) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30)
-      ..idleTimeout = const Duration(seconds: 30);
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 20);
 
     try {
       final uri = Uri.parse('$panelUrl$path');
 
       final request = await client.getUrl(uri).timeout(
-            const Duration(seconds: 35),
+            const Duration(seconds: 20),
           );
 
       request.headers.set(
@@ -781,13 +860,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final response = await request.close().timeout(
-            const Duration(seconds: 35),
+            const Duration(seconds: 20),
           );
 
       final body = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 15));
 
       Map<String, dynamic> data;
 
@@ -1330,8 +1409,7 @@ class _HomeScreenState extends State<HomeScreen> {
       mainOutbound['tag'] = 'primenet';
     }
 
-    final mainTag =
-        mainOutbound['tag'].toString();
+    final mainTag = mainOutbound['tag'].toString();
 
     final result = <Map<String, dynamic>>[];
     final seenTags = <String>{};
@@ -1447,10 +1525,11 @@ class _HomeScreenState extends State<HomeScreen> {
         session['config'] as Map,
       );
 
-      // Start a new accounting session for this VPN tunnel.
       _usageSessionId = _newUsageSessionId();
       _pendingUploadTotal = 0;
       _pendingDownloadTotal = 0;
+      _usageReportQueued = false;
+      _usageReportTimer?.cancel();
 
       final fullConfig = latestConfig['full_config'];
 
@@ -1585,8 +1664,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _disconnect() async {
     _pingTimer?.cancel();
+    _usageReportTimer?.cancel();
 
-    // Send the latest available totals before stopping the tunnel.
     if (SingBox.instance.isConnected) {
       try {
         final stats =
@@ -1595,20 +1674,27 @@ class _HomeScreenState extends State<HomeScreen> {
         );
 
         if (stats != null) {
-          try {
-            _pendingUploadTotal =
-                _totalBytes(stats.uploadTotal);
-            _pendingDownloadTotal =
-                _totalBytes(stats.downloadTotal);
-          } catch (_) {}
+          _pendingUploadTotal =
+              _totalBytes(stats.uploadTotal);
+          _pendingDownloadTotal =
+              _totalBytes(stats.downloadTotal);
         }
       } catch (e) {
         debugPrint('PrimeNet final stats read error: $e');
       }
 
-      // Report the final totals while the tunnel is still active.
       if (_usageSessionId.isNotEmpty) {
-        await _sendUsageTotals();
+        await _sendUsageTotals(force: true);
+
+        final activeReport = _usageReportCompleter;
+
+        if (activeReport != null) {
+          try {
+            await activeReport.future.timeout(
+              const Duration(seconds: 20),
+            );
+          } catch (_) {}
+        }
       }
     }
 
