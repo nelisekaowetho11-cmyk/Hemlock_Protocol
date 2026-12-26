@@ -7,1901 +7,2084 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sing_box/sing_box.dart';
 
 class HomeScreen extends StatefulWidget {
-const HomeScreen({super.key});
+  const HomeScreen({super.key});
 
-@override
-State<HomeScreen> createState() => _HomeScreenState();
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-static const Color navy = Color(0xFF071224);
-static const Color panel = Color(0xFF101F36);
-static const Color blue = Color(0xFF168CFF);
-static const Color cyan = Color(0xFF00C8FF);
-static const Color muted = Color(0xFF8FA5C2);
-static const Color green = Color(0xFF00D99A);
-static const Color orange = Color(0xFFFFA52E);
-
-static const String panelUrl =
-'https://primenet-vpn.onrender.com';
-static const String _cachedSessionKey =
-'primenet_cached_session';
-static const String _cachedTokenKey =
-'primenet_cached_token';
-
-Timer? _refreshTimer;
-Timer? _clockTimer;
-Timer? _pingTimer;
-
-StreamSubscription<dynamic>? _statusSubscription;
-StreamSubscription<dynamic>? _statsSubscription;
-StreamSubscription<dynamic>? _stateSubscription;
-
-bool _loading = true;
-bool _connecting = false;
-bool _connected = false;
-bool _pingRunning = false;
-bool _hasUnreadMessage = false;
-bool _refreshing = false;
-bool _sessionRejected = false;
-bool _statsRequestRunning = false;
-
-String _deviceId = '';
-String _token = '';
-String _download = '0 KB/s';
-String _upload = '0 KB/s';
-String _connectionTime = '00:00:00';
-String _ping = '-- ms';
-String _customMessage = '';
-
-Map<String, dynamic> _account = {};
-Map<String, dynamic> _config = {};
-
-DateTime? _connectionStartedAt;
-
-@override
-void initState() {
-super.initState();
-
-_initializeHome();  
-
-_clockTimer = Timer.periodic(  
-  const Duration(seconds: 1),  
-  (_) => _updateConnectionClock(),  
-);  
-
-_refreshTimer = Timer.periodic(  
-  const Duration(seconds: 60),  
-  (_) => _refreshSession(silent: true),  
-);
-
-}
-
-@override
-void dispose() {
-_refreshTimer?.cancel();
-_clockTimer?.cancel();
-_pingTimer?.cancel();
-
-_statusSubscription?.cancel();  
-_statsSubscription?.cancel();  
-_stateSubscription?.cancel();  
-
-super.dispose();
-
-}
-
-Future<void> _initializeHome() async {
-try {
-if (!SingBox.instance.isInitialized) {
-await SingBox.instance.initialize();
-}
-
-_listenToVpn();  
-
-  await _loadCredentials();  
-  await _loadCachedSession();  
-  await _refreshSession(silent: true);  
-
-  if (SingBox.instance.isConnected && mounted) {  
-    setState(() {  
-      _connected = true;  
-      _connecting = false;  
-      _connectionStartedAt ??= DateTime.now();  
-    });  
-
-    _readCurrentStats();  
-    _schedulePing();  
-  }  
-} catch (e) {  
-  if (mounted && _config.isEmpty) {  
-    _showError('Initialization failed: $e');  
-  }  
-} finally {  
-  if (mounted) {  
-    setState(() => _loading = false);  
-  }  
-}
-
-}
-
-Future<void> _loadCredentials() async {
-final prefs = await SharedPreferences.getInstance();
-
-_deviceId = prefs.getString('primenet_device_id') ?? '';  
-
-_token = prefs.getString('primenet_session_token') ??  
-    prefs.getString('primenet_token') ??  
-    prefs.getString(_cachedTokenKey) ??  
-    '';  
-
-if (_token.isEmpty) {  
-  final activation =  
-      prefs.getString('primenet_trial_activation');  
-
-  if (activation != null && activation.isNotEmpty) {  
-    try {  
-      final decoded = jsonDecode(activation);  
-      if (decoded is Map) {  
-        _token = _findToken(decoded);  
-      }  
-    } catch (_) {}  
-  }  
-}  
-
-if (_token.isNotEmpty) {  
-  await prefs.setString('primenet_session_token', _token);  
-}
-
-}
-
-Future<void> _loadCachedSession() async {
-final prefs = await SharedPreferences.getInstance();
-
-final cachedToken = prefs.getString(_cachedTokenKey);  
-
-if (cachedToken != null &&  
-    cachedToken.isNotEmpty &&  
-    _token.isNotEmpty &&  
-    cachedToken != _token) {  
-  await prefs.remove(_cachedSessionKey);  
-  await prefs.remove(_cachedTokenKey);  
-  return;  
-}  
-
-final raw = prefs.getString(_cachedSessionKey);  
-if (raw == null || raw.isEmpty) return;  
-
-try {  
-  final decoded = jsonDecode(raw);  
-  if (decoded is! Map) return;  
-
-  final normalized = _normalizeSession(  
-    Map<String, dynamic>.from(decoded),  
-  );  
-
-  if (normalized == null) return;  
-
-  final profile = normalized['profile'];  
-  final config = normalized['config'];  
-
-  if (profile is! Map || config is! Map) return;  
-
-  final status =  
-      (profile['status'] ?? '').toString().toLowerCase();  
-
-  if (!_isActiveStatus(status) ||  
-      normalized['can_connect'] != true) {  
-    return;  
-  }  
-
-  final message =  
-      (profile['custom_message'] ??  
-              profile['note'] ??  
-              '')  
-          .toString();  
-
-  final read =  
-      prefs.getBool('primenet_message_read') ?? false;  
-
-  if (!mounted) return;  
-
-  setState(() {  
-    _account = normalized;  
-    _config = Map<String, dynamic>.from(config);  
-    _customMessage = message;  
-    _hasUnreadMessage = message.isNotEmpty && !read;  
-  });  
-} catch (_) {  
-  await prefs.remove(_cachedSessionKey);  
-}
-
-}
-
-bool _isActiveStatus(String status) =>
-status == 'active' || status == 'enabled';
-
-void _listenToVpn() {
-_statusSubscription?.cancel();
-_statsSubscription?.cancel();
-_stateSubscription?.cancel();
-
-_statusSubscription =  
-    SingBox.instance.watchConnectionStatus().listen(  
-  (status) {  
-    if (!mounted) return;  
-
-    final name =  
-        status.toString().split('.').last.toLowerCase();  
-
-    if (name == 'connected') {  
-      setState(() {  
-        _connected = true;  
-        _connecting = false;  
-        _connectionStartedAt ??= DateTime.now();  
-      });  
-
-      _readCurrentStats();  
-      _schedulePing();  
-    } else if (name == 'connecting') {  
-      setState(() {  
-        _connecting = true;  
-        _connected = false;  
-      });  
-    } else if (name == 'disconnecting') {  
-      setState(() => _connecting = true);  
-    } else if (name == 'disconnected') {  
-      _resetConnection();  
-    }  
-  },  
-  onError: (e) {  
-    _showError('VPN status error: $e');  
-  },  
-);  
-
-_statsSubscription =  
-    SingBox.instance.watchConnectionStats().listen(  
-  (stats) {  
-    if (!mounted) return;  
-
-    if (SingBox.instance.isConnected || _connected) {  
-      _applyTrafficStats(stats);  
-    }  
-  },  
-  onError: (e) {  
-    debugPrint('PrimeNet statistics error: $e');  
-  },  
-);  
-
-_stateSubscription =  
-    SingBox.instance.watchConnectionState().listen(  
-  (state) {  
-    if (!mounted) return;  
-
-    try {  
-      final dynamic currentState = state;  
-      final startedAt = currentState.startedAt;  
-
-      if (startedAt is DateTime &&  
-          startedAt != DateTime(1970)) {  
-        _connectionStartedAt = startedAt;  
-      }  
-
-      final error = currentState.error;  
-
-      if (error != null &&  
-          error.toString().trim().isNotEmpty &&  
-          !_connecting) {  
-        _showError('VPN error: $error');  
-      }  
-    } catch (_) {}  
-  },  
-  onError: (e) {  
-    debugPrint('PrimeNet connection state error: $e');  
-  },  
-);
-
-}
-
-Future<void> _readCurrentStats() async {
-if (!mounted ||
-_statsRequestRunning ||
-!SingBox.instance.isConnected) {
-return;
-}
-
-_statsRequestRunning = true;  
-
-try {  
-  final stats = await SingBox.instance.getConnectionStats(  
-    timeout: const Duration(seconds: 3),  
-  );  
-
-  if (!mounted || !SingBox.instance.isConnected) return;  
-
-  _applyTrafficStats(stats);  
-} catch (e) {  
-  debugPrint('PrimeNet initial stats error: $e');  
-} finally {  
-  _statsRequestRunning = false;  
-}
-
-}
-
-void _applyTrafficStats(dynamic stats) {
-if (!mounted || stats == null) return;
-
-if (!SingBox.instance.isConnected && !_connected) return;  
-
-try {  
-  final downloadBytes = _number(stats.downloadSpeed);  
-  final uploadBytes = _number(stats.uploadSpeed);  
-
-  if (!downloadBytes.isFinite || !uploadBytes.isFinite) {  
-    return;  
-  }  
-
-  final download = _formatSpeed(  
-    downloadBytes < 0 ? 0 : downloadBytes,  
-  );  
-
-  final upload = _formatSpeed(  
-    uploadBytes < 0 ? 0 : uploadBytes,  
-  );  
-
-  if (_download == download &&  
-      _upload == upload &&  
-      _connected) {  
-    return;  
-  }  
-
-  setState(() {  
-    _connected = true;  
-    _connecting = false;  
-    _download = download;  
-    _upload = upload;  
-  });  
-} catch (e) {  
-  debugPrint('PrimeNet traffic reading error: $e');  
-}
-
-}
-
-void _showError(String message) {
-if (!mounted) return;
-
-ScaffoldMessenger.of(context).showSnackBar(  
-  SnackBar(  
-    content: Text(message),  
-    backgroundColor: Colors.red.shade800,  
-    duration: const Duration(seconds: 6),  
-  ),  
-);
-
-}
-
-void _resetConnection() {
-if (!mounted) return;
-
-_pingTimer?.cancel();  
-_statsRequestRunning = false;  
-
-setState(() {  
-  _connecting = false;  
-  _connected = false;  
-  _pingRunning = false;  
-  _connectionStartedAt = null;  
-  _connectionTime = '00:00:00';  
-  _download = '0 KB/s';  
-  _upload = '0 KB/s';  
-  _ping = '-- ms';  
-});
-
-}
-
-double _number(dynamic value) {
-if (value is num) return value.toDouble();
-return double.tryParse(value?.toString() ?? '') ?? 0;
-}
-
-String _formatSpeed(double bytes) {
-if (bytes < 1024) {
-return '${bytes.toStringAsFixed(0)} B/s';
-}
-
-if (bytes < 1048576) {  
-  return '${(bytes / 1024).toStringAsFixed(1)} KB/s';  
-}  
-
-if (bytes < 1073741824) {  
-  return '${(bytes / 1048576).toStringAsFixed(2)} MB/s';  
-}  
-
-return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
-
-}
-
-String _formatDuration(Duration duration) {
-final h = duration.inHours.toString().padLeft(2, '0');
-final m =
-(duration.inMinutes % 60).toString().padLeft(2, '0');
-final s =
-(duration.inSeconds % 60).toString().padLeft(2, '0');
-
-return '$h:$m:$s';
-
-}
-
-void _updateConnectionClock() {
-if (!mounted || (!_connecting && !_connected)) return;
-
-final started = _connectionStartedAt;  
-if (started == null) return;  
-
-setState(() {  
-  _connectionTime = _formatDuration(  
-    DateTime.now().difference(started),  
-  );  
-});
-
-}
-
-void _schedulePing() {
-if (!_connected || _pingRunning) return;
-
-_pingTimer?.cancel();  
-_pingRunning = true;  
-
-if (mounted) {  
-  setState(() => _ping = '-- ms');  
-}  
-
-_pingTimer = Timer(  
-  const Duration(seconds: 2),  
-  _measurePing,  
-);
-
-}
-
-Future<void> _measurePing() async {
-if (!mounted || !_connected) {
-_pingRunning = false;
-return;
-}
-
-final server = _value(_config, 'server');  
-final port = int.tryParse(_value(_config, 'port')) ?? 0;  
-
-if (server.isEmpty || port < 1 || port > 65535) {  
-  if (mounted) {  
-    setState(() {  
-      _ping = '-- ms';  
-      _pingRunning = false;  
-    });  
-  }  
-  return;  
-}  
-
-Socket? socket;  
-final watch = Stopwatch()..start();  
-
-try {  
-  socket = await Socket.connect(  
-    server,  
-    port,  
-    timeout: const Duration(seconds: 5),  
-  );  
-
-  watch.stop();  
-
-  if (!mounted || !_connected) {  
-    _pingRunning = false;  
-    return;  
-  }  
-
-  setState(() {  
-    _ping = '${watch.elapsedMilliseconds} ms';  
-    _pingRunning = false;  
-  });  
-} catch (_) {  
-  if (mounted) {  
-    setState(() {  
-      _ping = '-- ms';  
-      _pingRunning = false;  
-    });  
-  } else {  
-    _pingRunning = false;  
-  }  
-} finally {  
-  socket?.destroy();  
-}
-
-}
-
-String _findToken(Map<dynamic, dynamic> data) {
-final direct = data['token'] ??
-data['access_token'] ??
-data['session_token'];
-
-if (direct != null && direct.toString().isNotEmpty) {  
-  return direct.toString();  
-}  
-
-for (final key in [  
-  'data',  
-  'session',  
-  'result',  
-  'activation',  
-  'account',  
-  'user',  
-  'client',  
-]) {  
-  final nested = data[key];  
-
-  if (nested is Map) {  
-    final found = _findToken(nested);  
-    if (found.isNotEmpty) return found;  
-  }  
-}  
-
-return '';
-
-}
-
-bool _asBool(dynamic value) {
-if (value is bool) return value;
-if (value is num) return value != 0;
-
-return const {  
-  'true',  
-  '1',  
-  'yes',  
-  'enabled',  
-  'active',  
-}.contains(  
-  value?.toString().trim().toLowerCase() ?? '',  
-);
-
-}
-
-String _firstString(
-Map<dynamic, dynamic> data,
-List<String> keys, [
-String fallback = '',
-]) {
-for (final key in keys) {
-final value = data[key];
-
-if (value != null &&  
-      value.toString().trim().isNotEmpty) {  
-    return value.toString().trim();  
-  }  
-}  
-
-return fallback;
-
-}
-
-Future<Map<String, dynamic>> _request(String path) async {
-final client = HttpClient()
-..connectionTimeout = const Duration(seconds: 30)
-..idleTimeout = const Duration(seconds: 30);
-
-try {  
-  final uri = Uri.parse('$panelUrl$path');  
-
-  final request = await client.getUrl(uri).timeout(  
-    const Duration(seconds: 35),  
-  );  
-
-  request.headers.set(  
-    HttpHeaders.acceptHeader,  
-    'application/json',  
-  );  
-
-  request.headers.set('X-Device-Id', _deviceId);  
-  request.headers.set('X-Device-Name', 'Android device');  
-  request.headers.set(  
-    'X-Device-Platform',  
-    Platform.operatingSystem,  
-  );  
-
-  if (_token.isNotEmpty) {  
-    request.headers.set(  
-      HttpHeaders.authorizationHeader,  
-      'Bearer $_token',  
-    );  
-  }  
-
-  final response = await request.close().timeout(  
-    const Duration(seconds: 35),  
-  );  
-
-  final body = await response  
-      .transform(utf8.decoder)  
-      .join()  
-      .timeout(const Duration(seconds: 25));  
-
-  Map<String, dynamic> data;  
-
-  try {  
-    final decoded = jsonDecode(body);  
-
-    if (decoded is! Map) {  
-      throw const FormatException(  
-        'Invalid panel response.',  
-      );  
-    }  
-
-    data = Map<String, dynamic>.from(decoded);  
-  } catch (_) {  
-    throw HttpException(  
-      'Panel returned an invalid response '  
-      '(HTTP ${response.statusCode}).',  
-    );  
-  }  
-
-  if (response.statusCode == 401 ||  
-      response.statusCode == 403) {  
-    throw _SessionRejectedException(  
-      (data['message'] ??  
-              data['error'] ??  
-              data['code'] ??  
-              'The panel could not verify this session.')  
-          .toString(),  
-    );  
-  }  
-
-  if (response.statusCode < 200 ||  
-      response.statusCode >= 300) {  
-    throw HttpException(  
-      (data['message'] ??  
-              data['error'] ??  
-              'Panel request failed.')  
-          .toString(),  
-    );  
-  }  
-
-  return data;  
-} on TimeoutException {  
-  throw TimeoutException(  
-    'The panel did not respond in time. '  
-    'Your saved account has been kept.',  
-  );  
-} on SocketException {  
-  throw const SocketException(  
-    'The panel could not be reached. '  
-    'Check your internet connection.',  
-  );  
-} finally {  
-  client.close(force: true);  
-}
-
-}
-
-bool _supportedType(String type) =>
-const {
-'vless',
-'vmess',
-'trojan',
-'shadowsocks',
-}.contains(type.toLowerCase());
-
-Map<String, dynamic>? _findVpnOutbound(
-Map<String, dynamic> server,
-Map<String, dynamic> data,
-) {
-final direct = server['outbound'];
-
-if (direct is Map) {  
-  final item = Map<String, dynamic>.from(direct);  
-  final type =  
-      (item['type'] ?? '').toString().toLowerCase();  
-
-  if (_supportedType(type)) return item;  
-}  
-
-final candidates = <dynamic>[  
-  server['outbounds'],  
-  data['outbounds'],  
-  if (data['config'] is Map)  
-    (data['config'] as Map)['outbounds'],  
-];  
-
-for (final candidate in candidates) {  
-  if (candidate is! List) continue;  
-
-  for (final item in candidate) {  
-    if (item is! Map) continue;  
-
-    final type =  
-        (item['type'] ?? '').toString().toLowerCase();  
-
-    if (_supportedType(type)) {  
-      return Map<String, dynamic>.from(item);  
-    }  
-  }  
-}  
-
-final type =  
-    (server['type'] ?? '').toString().toLowerCase();  
-
-if (_supportedType(type)) {  
-  return Map<String, dynamic>.from(server);  
-}  
-
-final oldConfig = data['config'];  
-
-if (oldConfig is Map) {  
-  final oldType =  
-      (oldConfig['type'] ?? '').toString().toLowerCase();  
-
-  if (_supportedType(oldType)) {  
-    return Map<String, dynamic>.from(oldConfig);  
-  }  
-}  
-
-return null;
-
-}
-
-Map<String, dynamic>? _normalizeSession(
-Map<String, dynamic> data,
-) {
-dynamic rawProfile = data['profile'];
-
-if (rawProfile is! Map) {  
-  rawProfile = {  
-    'status': data['status'] ?? '',  
-    'can_connect': data['can_connect'] ?? false,  
-    'custom_message': data['custom_message'] ?? '',  
-    'expires': data['expires'] ?? '',  
-    'quota_bytes': data['quota_bytes'] ?? 0,  
-    'traffic_used_bytes':  
-        data['traffic_used_bytes'] ?? 0,  
-  };  
-}  
-
-final profile = Map<String, dynamic>.from(rawProfile);  
-
-final status =  
-    (profile['status'] ?? data['status'] ?? '')  
-        .toString()  
-        .toLowerCase();  
-
-final canConnect = profile.containsKey('can_connect')  
-    ? _asBool(profile['can_connect'])  
-    : data.containsKey('can_connect')  
-        ? _asBool(data['can_connect'])  
-        : _isActiveStatus(status);  
-
-dynamic rawServers = data['servers'];  
-Map<String, dynamic>? server;  
-
-if (rawServers is List && rawServers.isNotEmpty) {  
-  final first = rawServers.first;  
-
-  if (first is Map) {  
-    server = Map<String, dynamic>.from(first);  
-  }  
-}  
-
-if (server == null && data['config'] is Map) {  
-  server = Map<String, dynamic>.from(  
-    data['config'] as Map,  
-  );  
-}  
-
-if (server == null && data['outbounds'] is List) {  
-  server = data;  
-}  
-
-if (server == null) return null;  
-
-final fullConfigCandidate =  
-    data['singbox_config'] ??  
-    data['full_config'] ??  
-    (data['config'] is Map &&  
-            (data['config'] as Map).containsKey('inbounds')  
-        ? data['config']  
-        : null);  
-
-Map<String, dynamic>? fullConfig;  
-
-if (fullConfigCandidate is Map &&  
-    fullConfigCandidate['inbounds'] is List &&  
-    fullConfigCandidate['outbounds'] is List) {  
-  fullConfig =  
-      Map<String, dynamic>.from(fullConfigCandidate);  
-}  
-
-final outbound = _findVpnOutbound(server, data);  
-
-if (outbound == null && fullConfig == null) {  
-  return null;  
-}  
-
-final rawOutbounds =  
-    server['outbounds'] ??  
-    data['outbounds'] ??  
-    (data['config'] is Map  
-        ? (data['config'] as Map)['outbounds']  
-        : null);  
-
-final suppliedOutbounds =  
-    <Map<String, dynamic>>[];  
-
-if (rawOutbounds is List) {  
-  for (final item in rawOutbounds) {  
-    if (item is Map) {  
-      suppliedOutbounds.add(  
-        Map<String, dynamic>.from(item),  
-      );  
-    }  
-  }  
-}  
-
-if (outbound != null) {  
-  final outboundTag =  
-      (outbound['tag'] ?? 'primenet').toString();  
-
-  final exists = suppliedOutbounds.any(  
-    (item) =>  
-        (item['tag'] ?? '').toString() == outboundTag,  
-  );  
-
-  if (!exists) {  
-    suppliedOutbounds.add(outbound);  
-  }  
-}  
-
-final mainTag =  
-    (outbound?['tag'] ?? 'primenet').toString();  
-
-final serverAddress = _firstString(  
-  server,  
-  ['server', 'address', 'server_address'],  
-  (outbound?['server'] ?? '').toString(),  
-);  
-
-final serverPort = server['server_port'] ??  
-    server['port'] ??  
-    outbound?['server_port'] ??  
-    '';  
-
-final protocol = _firstString(  
-  server,  
-  ['protocol'],  
-  (outbound?['type'] ?? '').toString(),  
-);  
-
-final config = <String, dynamic>{  
-  'server': serverAddress,  
-  'port': serverPort,  
-  'protocol': protocol,  
-  'outbound': outbound,  
-  'outbounds': suppliedOutbounds,  
-  'tag': mainTag,  
-  'can_connect': canConnect,  
-  if (fullConfig != null) 'full_config': fullConfig,  
-};  
-
-return {  
-  ...data,  
-  'profile': profile,  
-  'servers': data['servers'] is List  
-      ? data['servers']  
-      : [server],  
-  'config': config,  
-  'status': status,  
-  'can_connect': canConnect,  
-  'custom_message':  
-      profile['custom_message'] ?? profile['note'] ?? '',  
-};
-
-}
-
-Future<void> _saveCachedSession(
-Map<String, dynamic> data,
-) async {
-final prefs = await SharedPreferences.getInstance();
-
-await prefs.setString(  
-  _cachedSessionKey,  
-  jsonEncode(data),  
-);  
-
-if (_token.isNotEmpty) {  
-  await prefs.setString(_cachedTokenKey, _token);  
-}
-
-}
-
-Future<void> _applySession(
-Map<String, dynamic> normalized,
-) async {
-final config = Map<String, dynamic>.from(
-normalized['config'] as Map,
-);
-
-final prefs = await SharedPreferences.getInstance();  
-
-final message =  
-    (normalized['custom_message'] ?? '').toString();  
-
-final read =  
-    prefs.getBool('primenet_message_read') ?? false;  
-
-if (!mounted) return;  
-
-setState(() {  
-  _account = normalized;  
-  _config = config;  
-  _customMessage = message;  
-  _hasUnreadMessage = message.isNotEmpty && !read;  
-  _loading = false;  
-  _sessionRejected = false;  
-});
-
-}
-
-bool _hasUsableCachedSession() {
-if (_sessionRejected ||
-_config.isEmpty ||
-_account.isEmpty) {
-return false;
-}
-
-final profile = _account['profile'];  
-if (profile is! Map) return false;  
-
-final status =  
-    (profile['status'] ?? '').toString().toLowerCase();  
-
-final permitted = _account.containsKey('can_connect')  
-    ? _asBool(_account['can_connect'])  
-    : _asBool(profile['can_connect']);  
-
-return permitted && _isActiveStatus(status);
-
-}
-
-Future<void> _clearRejectedCache() async {
-final prefs = await SharedPreferences.getInstance();
-
-await prefs.remove(_cachedSessionKey);  
-await prefs.remove(_cachedTokenKey);  
-
-if (mounted) {  
-  setState(() {  
-    _account = {};  
-    _config = {};  
-    _customMessage = '';  
-    _hasUnreadMessage = false;  
-    _sessionRejected = true;  
-  });  
-}
-
-}
-
-Future<void> _refreshSession({
-bool silent = false,
-}) async {
-if (_refreshing) return;
-
-_refreshing = true;  
-
-try {  
-  await _loadCredentials();  
-
-  if (_deviceId.isEmpty || _token.isEmpty) {  
-    if (mounted) {  
-      setState(() => _loading = false);  
-    }  
-    return;  
-  }  
-
-  final data = await _request('/api/client/session');  
-
-  if (data['success'] == false) {  
-    throw _SessionRejectedException(  
-      (data['error'] ??  
-              data['message'] ??  
-              'The panel did not confirm the account.')  
-          .toString(),  
-    );  
-  }  
-
-  final normalized = _normalizeSession(data);  
-
-  if (normalized == null) {  
-    throw Exception(  
-      'The panel did not return a usable VPN configuration.',  
-    );  
-  }  
-
-  final profile = normalized['profile'];  
-
-  final status = profile is Map  
-      ? (profile['status'] ?? '')  
-          .toString()  
-          .toLowerCase()  
-      : '';  
-
-  if (normalized['can_connect'] != true ||  
-      !_isActiveStatus(status)) {  
-    if (status == 'expired' ||  
-        status == 'inactive' ||  
-        status == 'revoked' ||  
-        status == 'quota_reached' ||  
-        normalized['can_connect'] != true) {  
-      if (SingBox.instance.isConnected) {  
-        await SingBox.instance.disconnect();  
-      }  
-
-      _resetConnection();  
-      await _clearRejectedCache();  
-    }  
-
-    return;  
-  }  
-
-  await _saveCachedSession(normalized);  
-  await _applySession(normalized);  
-} on _SessionRejectedException catch (e) {  
-  await _clearRejectedCache();  
-
-  if (!silent) {  
-    _showError('Panel session check failed: ${e.message}');  
-  }  
-} catch (e) {  
-  if (!_hasUsableCachedSession() && mounted) {  
-    setState(() => _loading = false);  
-
-    if (!silent) {  
-      _showError('Unable to load account: $e');  
-    }  
-  } else if (mounted) {  
-    setState(() => _loading = false);  
-  }  
-} finally {  
-  _refreshing = false;  
-}
-
-}
-
-String _value(
-Map<String, dynamic> data,
-String key, [
-String fallback = '',
-]) =>
-(data[key] ?? fallback).toString().trim();
-
-List<Map<String, dynamic>> _preparePanelOutbounds(
-Map<String, dynamic> config,
-) {
-final main = config['outbound'];
-
-if (main is! Map) {  
-  throw Exception(  
-    'The panel did not provide a VPN outbound.',  
-  );  
-}  
-
-final mainOutbound =  
-    Map<String, dynamic>.from(main);  
-
-final mainType =  
-    (mainOutbound['type'] ?? '').toString().toLowerCase();  
-
-if (!_supportedType(mainType)) {  
-  throw Exception(  
-    'Unsupported panel VPN protocol: $mainType',  
-  );  
-}  
-
-final server =  
-    (mainOutbound['server'] ?? '').toString().trim();  
-
-final port = int.tryParse(  
-  (mainOutbound['server_port'] ?? '').toString(),  
-);  
-
-if (server.isEmpty) {  
-  throw Exception('Panel VPN server address is missing.');  
-}  
-
-if (port == null || port < 1 || port > 65535) {  
-  throw Exception('Panel VPN server port is invalid.');  
-}  
-
-if (mainType == 'vless' || mainType == 'vmess') {  
-  final uuid = (mainOutbound['uuid'] ??  
-          mainOutbound['id'] ??  
-          mainOutbound['password'] ??  
-          '')  
-      .toString()  
-      .trim();  
-
-  if (uuid.isEmpty) {  
-    throw Exception(  
-      'Panel returned missing $mainType credentials.',  
-    );  
-  }  
-
-  mainOutbound['uuid'] = uuid;  
-}  
-
-if (mainType == 'trojan') {  
-  final password = (mainOutbound['password'] ??  
-          mainOutbound['uuid'] ??  
-          mainOutbound['secret'] ??  
-          '')  
-      .toString();  
-
-  if (password.isEmpty) {  
-    throw Exception(  
-      'Panel returned missing Trojan credentials.',  
-    );  
-  }  
-
-  mainOutbound['password'] = password;  
-}  
-
-if (mainType == 'shadowsocks') {  
-  final method =  
-      (mainOutbound['method'] ?? '').toString();  
-
-  final password =  
-      (mainOutbound['password'] ??  
-              mainOutbound['secret'] ??  
-              '')  
-          .toString();  
-
-  if (method.isEmpty || password.isEmpty) {  
-    throw Exception(  
-      'Panel returned incomplete Shadowsocks credentials.',  
-    );  
-  }  
-
-  mainOutbound['password'] = password;  
-}  
-
-if ((mainOutbound['tag'] ?? '').toString().trim().isEmpty) {  
-  mainOutbound['tag'] = 'primenet';  
-}  
-
-final mainTag =  
-    mainOutbound['tag'].toString();  
-
-final result = <Map<String, dynamic>>[];  
-final seenTags = <String>{};  
-
-final raw = config['outbounds'];  
-
-if (raw is List) {  
-  var index = 0;  
-
-  for (final item in raw) {  
-    index++;  
-
-    if (item is! Map) continue;  
-
-    final outbound = Map<String, dynamic>.from(item);  
-
-    final type =  
-        (outbound['type'] ?? '').toString().toLowerCase();  
-
-    if (type.isEmpty ||  
-        type == 'direct' ||  
-        type == 'block') {  
-      continue;  
-    }  
-
-    var tag = (outbound['tag'] ?? '').toString().trim();  
-
-    if (tag.isEmpty) {  
-      tag = type == 'http' || type == 'socks'  
-          ? 'prime-proxy-$index'  
-          : 'prime-outbound-$index';  
-
-      outbound['tag'] = tag;  
-    }  
-
-    if (tag == mainTag || !seenTags.add(tag)) {  
-      continue;  
-    }  
-
-    result.add(outbound);  
-  }  
-}  
-
-result.add(mainOutbound);  
-
-final availableTags = result  
-    .map((item) => (item['tag'] ?? '').toString())  
-    .toSet();  
-
-final detour =  
-    (mainOutbound['detour'] ?? '').toString().trim();  
-
-if (detour.isNotEmpty &&  
-    !availableTags.contains(detour)) {  
-  throw Exception(  
-    'The panel requires proxy "$detour", '  
-    'but did not provide its outbound.',  
-  );  
-}  
-
-return result;
-
-}
-
-Future<void> _connect() async {
-if (_connecting) return;
-
-if (_connected || SingBox.instance.isConnected) {  
-  await _disconnect();  
-  return;  
-}  
-
-if (_loading && _config.isEmpty) {  
-  _showError('Your VPN account is still loading.');  
-  return;  
-}  
-
-setState(() {  
-  _connecting = true;  
-  _connected = false;  
-  _connectionStartedAt = null;  
-  _connectionTime = '00:00:00';  
-  _download = '0 KB/s';  
-  _upload = '0 KB/s';  
-  _ping = '-- ms';  
-  _pingRunning = false;  
-});  
-
-_pingTimer?.cancel();  
-
-try {  
-  final session = await _getSessionForConnection();  
-
-  final profile = session['profile'];  
-
-  if (profile is! Map) {  
-    throw Exception('The saved account profile is invalid.');  
-  }  
-
-  final status =  
-      (profile['status'] ?? '').toString().toLowerCase();  
-
-  final canConnect = session['can_connect'] == true ||  
-      _asBool(profile['can_connect']);  
-
-  if (!canConnect || !_isActiveStatus(status)) {  
-    throw Exception(  
-      'Your account is not active according to the panel.',  
-    );  
-  }  
-
-  final latestConfig = Map<String, dynamic>.from(  
-    session['config'] as Map,  
-  );  
-
-  final fullConfig = latestConfig['full_config'];  
-
-  if (fullConfig is Map) {  
-    final fullConfigJson = jsonEncode(fullConfig);  
-
-    await SingBox.instance.checkConfig(fullConfigJson);  
-
-    await SingBox.instance.connect(  
-      fullConfigJson,  
-      applyRules: false,  
-      timeout: const Duration(seconds: 60),  
-    );  
-  } else {  
-    final outbounds =  
-        _preparePanelOutbounds(latestConfig);  
-
-    final mainOutbound =  
-        Map<String, dynamic>.from(  
-      latestConfig['outbound'] as Map,  
-    );  
-
-    final mainTag =  
-        (mainOutbound['tag'] ?? 'primenet').toString();  
-
-    final panelOutboundJson = jsonEncode(outbounds);  
-
-    await SingBox.instance.connect(  
-      panelOutboundJson,  
-      selectedTag: mainTag,  
-      timeout: const Duration(seconds: 60),  
-    );  
-  }  
-
-  if (!mounted) return;  
-
-  if (!SingBox.instance.isConnected) {  
-    throw Exception(  
-      'The sing-box tunnel did not reach connected state.',  
-    );  
-  }  
-
-  setState(() {  
-    _config = latestConfig;  
-    _account = session;  
-    _connected = true;  
-    _connecting = false;  
-    _connectionStartedAt = DateTime.now();  
-  });  
-
-  await _readCurrentStats();  
-  _schedulePing();  
-} on _SessionRejectedException catch (e) {  
-  _resetConnection();  
-  _showError(e.message);  
-} catch (e) {  
-  _resetConnection();  
-  _showError('Connection failed: $e');  
-}
-
-}
-
-Future<Map<String, dynamic>> _getSessionForConnection() async {
-await _loadCredentials();
-
-if (_deviceId.isEmpty || _token.isEmpty) {  
-  if (_hasUsableCachedSession()) {  
-    return _account;  
-  }  
-
-  throw Exception(  
-    'Saved account credentials are missing. '  
-    'Check account activation in Settings.',  
-  );  
-}  
-
-try {  
-  final data = await _request('/api/client/session');  
-
-  if (data['success'] == false) {  
-    throw _SessionRejectedException(  
-      (data['error'] ??  
-              data['message'] ??  
-              'The panel did not confirm the account.')  
-          .toString(),  
-    );  
-  }  
-
-  final normalized = _normalizeSession(data);  
-
-  if (normalized == null) {  
-    throw Exception(  
-      'The panel did not return a usable VPN configuration.',  
-    );  
-  }  
-
-  final profile = normalized['profile'];  
-
-  if (profile is! Map) {  
-    throw Exception(  
-      'The panel returned an invalid account profile.',  
-    );  
-  }  
-
-  final status =  
-      (profile['status'] ?? '').toString().toLowerCase();  
-
-  if (normalized['can_connect'] != true ||  
-      !_isActiveStatus(status)) {  
-    await _clearRejectedCache();  
-
-    throw _SessionRejectedException(  
-      'The panel reports that this account is not '  
-      'currently allowed to connect.',  
-    );  
-  }  
-
-  await _saveCachedSession(normalized);  
-  await _applySession(normalized);  
-
-  return normalized;  
-} on _SessionRejectedException {  
-  await _clearRejectedCache();  
-  rethrow;  
-} catch (_) {  
-  if (_hasUsableCachedSession()) {  
-    return _account;  
-  }  
-
-  rethrow;  
-}
-
-}
-
-Future<void> _disconnect() async {
-_pingTimer?.cancel();
-
-try {  
-  await SingBox.instance.disconnect();  
-} catch (e) {  
-  _showError('Disconnect error: $e');  
-}  
-
-_resetConnection();
-
-}
-
-Future<void> _openNotifications() async {
-await _refreshSession(silent: true);
-
-if (!mounted) return;  
-
-final message = _customMessage.isEmpty  
-    ? 'You have no new messages.'  
-    : _customMessage;  
-
-final prefs = await SharedPreferences.getInstance();  
-
-await prefs.setBool('primenet_message_read', true);  
-
-if (!mounted) return;  
-
-setState(() => _hasUnreadMessage = false);  
-
-showDialog<void>(  
-  context: context,  
-  builder: (dialogContext) => AlertDialog(  
-    backgroundColor: panel,  
-    title: const Text(  
-      'PrimeNet messages',  
-      style: TextStyle(color: Colors.white),  
-    ),  
-    content: Text(  
-      message,  
-      style: const TextStyle(  
-        color: muted,  
-        height: 1.5,  
-      ),  
-    ),  
-    actions: [  
-      TextButton(  
-        onPressed: () => Navigator.pop(dialogContext),  
-        child: const Text(  
-          'CLOSE',  
-          style: TextStyle(color: cyan),  
-        ),  
-      ),  
-    ],  
-  ),  
-);
-
-}
-
-Widget _connectionButton(double size) {
-final ringColor =
-_connected ? green : (_connecting ? orange : blue);
-
-return GestureDetector(  
-  onTap: _connecting ? null : _connect,  
-  child: AnimatedContainer(  
-    duration: const Duration(milliseconds: 350),  
-    width: size,  
-    height: size,  
-    decoration: BoxDecoration(  
-      shape: BoxShape.circle,  
-      color: const Color(0xFF071B42),  
-      border: Border.all(  
-        color: ringColor,  
-        width: 4,  
-      ),  
-      boxShadow: [  
-        BoxShadow(  
-          color: ringColor.withValues(alpha: 0.20),  
-          blurRadius: 35,  
-          spreadRadius: 5,  
-        ),  
-      ],  
-    ),  
-    child: Column(  
-      mainAxisAlignment: MainAxisAlignment.center,  
-      children: [  
-        Text(  
-          'P',  
-          style: TextStyle(  
-            color: blue,  
-            fontSize: size * 0.49,  
-            height: 1,  
-            fontWeight: FontWeight.w900,  
-            fontStyle: FontStyle.italic,  
-          ),  
-        ),  
-        const SizedBox(height: 8),  
-        Text(  
-          _connectionTime,  
-          style: const TextStyle(  
-            color: green,  
-            fontSize: 17,  
-            fontWeight: FontWeight.bold,  
-            letterSpacing: 1.5,  
-          ),  
-        ),  
-        if (_connecting) ...[  
-          const SizedBox(height: 7),  
-          const SizedBox(  
-            width: 17,  
-            height: 17,  
-            child: CircularProgressIndicator(  
-              strokeWidth: 2,  
-              color: orange,  
-            ),  
-          ),  
-        ],  
-      ],  
-    ),  
-  ),  
-);
-
-}
-
-Widget _connectionStatus() {
-final color =
-_connected ? green : (_connecting ? orange : blue);
-
-final text = _connected  
-    ? 'CONNECTED'  
-    : (_connecting ? 'CONNECTING...' : 'DISCONNECTED');  
-
-return Text(  
-  text,  
-  textAlign: TextAlign.center,  
-  style: TextStyle(  
-    color: color,  
-    fontSize: 16,  
-    fontWeight: FontWeight.bold,  
-    letterSpacing: 1.2,  
-  ),  
-);
-
-}
-
-Widget _serverCard() {
-return Expanded(
-child: Container(
-height: 92,
-padding: const EdgeInsets.symmetric(
-horizontal: 15,
-vertical: 12,
-),
-decoration: BoxDecoration(
-color: const Color(0xFF0B1E43),
-borderRadius: BorderRadius.circular(22),
-border: Border.all(
-color: blue.withValues(alpha: 0.25),
-),
-),
-child: Column(
-crossAxisAlignment: CrossAxisAlignment.start,
-mainAxisAlignment: MainAxisAlignment.center,
-children: [
-const Text(
-'Server',
-style: TextStyle(
-color: muted,
-fontSize: 15,
-),
-),
-const SizedBox(height: 10),
-const Row(
-children: [
-Text(
-'🇿🇦',
-style: TextStyle(fontSize: 25),
-),
-SizedBox(width: 9),
-Expanded(
-child: Text(
-'PRIME SERVER',
-maxLines: 1,
-overflow: TextOverflow.ellipsis,
-style: TextStyle(
-color: Colors.white,
-fontWeight: FontWeight.bold,
-fontSize: 15,
-),
-),
-),
-],
-),
-],
-),
-),
-);
-}
-
-Widget _pingCard() {
-return Expanded(
-child: Container(
-height: 92,
-padding: const EdgeInsets.symmetric(
-horizontal: 15,
-vertical: 12,
-),
-decoration: BoxDecoration(
-color: const Color(0xFF0B1E43),
-borderRadius: BorderRadius.circular(22),
-border: Border.all(
-color: blue.withValues(alpha: 0.25),
-),
-),
-child: Column(
-mainAxisAlignment: MainAxisAlignment.center,
-children: [
-const Text(
-'SERVER TCP',
-style: TextStyle(
-color: muted,
-fontSize: 15,
-),
-),
-const SizedBox(height: 10),
-FittedBox(
-fit: BoxFit.scaleDown,
-child: Text(
-_ping,
-style: const TextStyle(
-color: Colors.white,
-fontSize: 23,
-fontWeight: FontWeight.bold,
-),
-),
-),
-],
-),
-),
-);
-}
-
-Widget _speedPanel() {
-return Container(
-decoration: BoxDecoration(
-color: const Color(0xFF0B1E43),
-borderRadius: BorderRadius.circular(22),
-border: Border.all(
-color: blue.withValues(alpha: 0.25),
-),
-),
-child: Column(
-children: [
-const Padding(
-padding: EdgeInsets.fromLTRB(17, 13, 17, 12),
-child: Align(
-alignment: Alignment.centerLeft,
-child: Text(
-'LIVE SPEED',
-style: TextStyle(
-color: muted,
-fontSize: 15,
-),
-),
-),
-),
-Divider(
-height: 1,
-color: blue.withValues(alpha: 0.2),
-),
-SizedBox(
-height: 88,
-child: Row(
-children: [
-Expanded(
-child: _speedItem(
-icon: Icons.arrow_downward_rounded,
-label: 'DOWNLOAD',
-value: _connected ? _download : '0 KB/s',
-color: cyan,
-),
-),
-Container(
-width: 1,
-height: 88,
-color: blue.withValues(alpha: 0.2),
-),
-Expanded(
-child: _speedItem(
-icon: Icons.arrow_upward_rounded,
-label: 'UPLOAD',
-value: _connected ? _upload : '0 KB/s',
-color: green,
-),
-),
-],
-),
-),
-],
-),
-);
-}
-
-Widget _speedItem({
-required IconData icon,
-required String label,
-required String value,
-required Color color,
-}) {
-return Padding(
-padding: const EdgeInsets.symmetric(horizontal: 10),
-child: Row(
-children: [
-Container(
-width: 42,
-height: 42,
-decoration: BoxDecoration(
-color: color.withValues(alpha: 0.10),
-shape: BoxShape.circle,
-),
-child: Icon(
-icon,
-color: color,
-size: 25,
-),
-),
-const SizedBox(width: 9),
-Expanded(
-child: Column(
-mainAxisAlignment: MainAxisAlignment.center,
-crossAxisAlignment: CrossAxisAlignment.start,
-children: [
-Text(
-label,
-style: const TextStyle(
-color: muted,
-fontSize: 10,
-),
-),
-const SizedBox(height: 6),
-FittedBox(
-fit: BoxFit.scaleDown,
-alignment: Alignment.centerLeft,
-child: Text(
-value,
-style: const TextStyle(
-color: Colors.white,
-fontSize: 17,
-fontWeight: FontWeight.bold,
-),
-),
-),
-],
-),
-),
-],
-),
-);
-}
-
-@override
-Widget build(BuildContext context) {
-return Scaffold(
-backgroundColor: navy,
-body: SafeArea(
-child: LayoutBuilder(
-builder: (context, constraints) {
-final height = constraints.maxHeight;
-final circleSize =
-(height * 0.27).clamp(150.0, 200.0);
-
-return Padding(  
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),  
-          child: Column(  
-            children: [  
-              SizedBox(  
-                height: 50,  
-                child: Row(  
-                  children: [  
-                    const Spacer(),  
-                    const Text(  
-                      'PRIME NET ',  
-                      style: TextStyle(  
-                        color: Colors.white,  
-                        fontSize: 21,  
-                        fontWeight: FontWeight.w900,  
-                        letterSpacing: 0.3,  
-                      ),  
-                    ),  
-                    const Text(  
-                      'VPN',  
-                      style: TextStyle(  
-                        color: blue,  
-                        fontSize: 21,  
-                        fontWeight: FontWeight.w900,  
-                      ),  
-                    ),  
-                    const Spacer(),  
-                    Container(  
-                      decoration: BoxDecoration(  
-                        shape: BoxShape.circle,  
-                        border: Border.all(  
-                          color: blue.withValues(alpha: 0.35),  
-                        ),  
-                      ),  
-                      child: IconButton(  
-                        onPressed: _openNotifications,  
-                        icon: Stack(  
-                          clipBehavior: Clip.none,  
-                          children: [  
-                            const Icon(  
-                              Icons.notifications_rounded,  
-                              color: Colors.white,  
-                              size: 25,  
-                            ),  
-                            if (_hasUnreadMessage)  
-                              Positioned(  
-                                right: -2,  
-                                top: -2,  
-                                child: Container(  
-                                  width: 8,  
-                                  height: 8,  
-                                  decoration: const BoxDecoration(  
-                                    color: orange,  
-                                    shape: BoxShape.circle,  
-                                  ),  
-                                ),  
-                              ),  
-                          ],  
-                        ),  
-                      ),  
-                    ),  
-                  ],  
-                ),  
-              ),  
-              SizedBox(height: height * 0.055),  
-              Center(  
-                child: _connectionButton(  
-                  circleSize.toDouble(),  
-                ),  
-              ),  
-              SizedBox(height: height * 0.025),  
-              _connectionStatus(),  
-              SizedBox(height: height * 0.025),  
-              Row(  
-                children: [  
-                  _serverCard(),  
-                  const SizedBox(width: 12),  
-                  _pingCard(),  
-                ],  
-              ),  
-              SizedBox(height: height * 0.018),  
-              _speedPanel(),  
-              const Spacer(),  
-              const Text(  
-                'CREATED BY - NELISEKA AND R.MUKHETHWA',  
-                textAlign: TextAlign.center,  
-                style: TextStyle(  
-                  color: Colors.white,  
-                  fontSize: 10,  
-                  letterSpacing: 0.3,  
-                ),  
-              ),  
-              const SizedBox(height: 12),  
-            ],  
-          ),  
-        );  
-      },  
-    ),  
-  ),  
-);
-
-}
+  static const Color navy = Color(0xFF071224);
+  static const Color panel = Color(0xFF101F36);
+  static const Color blue = Color(0xFF168CFF);
+  static const Color cyan = Color(0xFF00C8FF);
+  static const Color muted = Color(0xFF8FA5C2);
+  static const Color green = Color(0xFF00D99A);
+  static const Color orange = Color(0xFFFFA52E);
+
+  static const String panelUrl =
+      'https://primenet-vpn.onrender.com';
+  static const String _cachedSessionKey =
+      'primenet_cached_session';
+  static const String _cachedTokenKey =
+      'primenet_cached_token';
+
+  Timer? _refreshTimer;
+  Timer? _clockTimer;
+  Timer? _pingTimer;
+
+  StreamSubscription<dynamic>? _statusSubscription;
+  StreamSubscription<dynamic>? _statsSubscription;
+  StreamSubscription<dynamic>? _stateSubscription;
+
+  bool _loading = true;
+  bool _connecting = false;
+  bool _connected = false;
+  bool _pingRunning = false;
+  bool _hasUnreadMessage = false;
+  bool _refreshing = false;
+  bool _sessionRejected = false;
+  bool _statsRequestRunning = false;
+  bool _usageReportRunning = false;
+
+  String _deviceId = '';
+  String _token = '';
+  String _download = '0 KB/s';
+  String _upload = '0 KB/s';
+  String _connectionTime = '00:00:00';
+  String _ping = '-- ms';
+  String _customMessage = '';
+
+  // One unique ID for each VPN tunnel session.
+  String _usageSessionId = '';
+
+  // Latest cumulative totals waiting to be reported.
+  int _pendingUploadTotal = 0;
+  int _pendingDownloadTotal = 0;
+
+  Map<String, dynamic> _account = {};
+  Map<String, dynamic> _config = {};
+
+  DateTime? _connectionStartedAt;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _initializeHome();
+
+    _clockTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _updateConnectionClock(),
+    );
+
+    _refreshTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => _refreshSession(silent: true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _clockTimer?.cancel();
+    _pingTimer?.cancel();
+
+    _statusSubscription?.cancel();
+    _statsSubscription?.cancel();
+    _stateSubscription?.cancel();
+
+    super.dispose();
+  }
+
+  String _newUsageSessionId() {
+    return '$_deviceId-${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  Future<void> _initializeHome() async {
+    try {
+      if (!SingBox.instance.isInitialized) {
+        await SingBox.instance.initialize();
+      }
+
+      _listenToVpn();
+
+      await _loadCredentials();
+      await _loadCachedSession();
+      await _refreshSession(silent: true);
+
+      if (SingBox.instance.isConnected && mounted) {
+        _usageSessionId = _newUsageSessionId();
+
+        setState(() {
+          _connected = true;
+          _connecting = false;
+          _connectionStartedAt ??= DateTime.now();
+        });
+
+        _readCurrentStats();
+        _schedulePing();
+      }
+    } catch (e) {
+      if (mounted && _config.isEmpty) {
+        _showError('Initialization failed: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _loadCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    _deviceId = prefs.getString('primenet_device_id') ?? '';
+
+    _token = prefs.getString('primenet_session_token') ??
+        prefs.getString('primenet_token') ??
+        prefs.getString(_cachedTokenKey) ??
+        '';
+
+    if (_token.isEmpty) {
+      final activation =
+          prefs.getString('primenet_trial_activation');
+
+      if (activation != null && activation.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(activation);
+          if (decoded is Map) {
+            _token = _findToken(decoded);
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (_token.isNotEmpty) {
+      await prefs.setString('primenet_session_token', _token);
+    }
+  }
+
+  Future<void> _loadCachedSession() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    final cachedToken = prefs.getString(_cachedTokenKey);
+
+    if (cachedToken != null &&
+        cachedToken.isNotEmpty &&
+        _token.isNotEmpty &&
+        cachedToken != _token) {
+      await prefs.remove(_cachedSessionKey);
+      await prefs.remove(_cachedTokenKey);
+      return;
+    }
+
+    final raw = prefs.getString(_cachedSessionKey);
+    if (raw == null || raw.isEmpty) return;
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+
+      final normalized = _normalizeSession(
+        Map<String, dynamic>.from(decoded),
+      );
+
+      if (normalized == null) return;
+
+      final profile = normalized['profile'];
+      final config = normalized['config'];
+
+      if (profile is! Map || config is! Map) return;
+
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      if (!_isActiveStatus(status) ||
+          normalized['can_connect'] != true) {
+        return;
+      }
+
+      final message =
+          (profile['custom_message'] ??
+                  profile['note'] ??
+                  '')
+              .toString();
+
+      final read =
+          prefs.getBool('primenet_message_read') ?? false;
+
+      if (!mounted) return;
+
+      setState(() {
+        _account = normalized;
+        _config = Map<String, dynamic>.from(config);
+        _customMessage = message;
+        _hasUnreadMessage = message.isNotEmpty && !read;
+      });
+    } catch (_) {
+      await prefs.remove(_cachedSessionKey);
+    }
+  }
+
+  bool _isActiveStatus(String status) =>
+      status == 'active' || status == 'enabled';
+
+  void _listenToVpn() {
+    _statusSubscription?.cancel();
+    _statsSubscription?.cancel();
+    _stateSubscription?.cancel();
+
+    _statusSubscription =
+        SingBox.instance.watchConnectionStatus().listen(
+      (status) {
+        if (!mounted) return;
+
+        final name =
+            status.toString().split('.').last.toLowerCase();
+
+        if (name == 'connected') {
+          if (_usageSessionId.isEmpty) {
+            _usageSessionId = _newUsageSessionId();
+          }
+
+          setState(() {
+            _connected = true;
+            _connecting = false;
+            _connectionStartedAt ??= DateTime.now();
+          });
+
+          _readCurrentStats();
+          _schedulePing();
+        } else if (name == 'connecting') {
+          setState(() {
+            _connecting = true;
+            _connected = false;
+          });
+        } else if (name == 'disconnecting') {
+          setState(() => _connecting = true);
+        } else if (name == 'disconnected') {
+          _resetConnection();
+        }
+      },
+      onError: (e) {
+        _showError('VPN status error: $e');
+      },
+    );
+
+    _statsSubscription =
+        SingBox.instance.watchConnectionStats().listen(
+      (stats) {
+        if (!mounted) return;
+
+        if (SingBox.instance.isConnected || _connected) {
+          _applyTrafficStats(stats);
+        }
+      },
+      onError: (e) {
+        debugPrint('PrimeNet statistics error: $e');
+      },
+    );
+
+    _stateSubscription =
+        SingBox.instance.watchConnectionState().listen(
+      (state) {
+        if (!mounted) return;
+
+        try {
+          final dynamic currentState = state;
+          final startedAt = currentState.startedAt;
+
+          if (startedAt is DateTime &&
+              startedAt != DateTime(1970)) {
+            _connectionStartedAt = startedAt;
+          }
+
+          final error = currentState.error;
+
+          if (error != null &&
+              error.toString().trim().isNotEmpty &&
+              !_connecting) {
+            _showError('VPN error: $error');
+          }
+        } catch (_) {}
+      },
+      onError: (e) {
+        debugPrint('PrimeNet connection state error: $e');
+      },
+    );
+  }
+
+  Future<void> _readCurrentStats() async {
+    if (!mounted ||
+        _statsRequestRunning ||
+        !SingBox.instance.isConnected) {
+      return;
+    }
+
+    _statsRequestRunning = true;
+
+    try {
+      final stats = await SingBox.instance.getConnectionStats(
+        timeout: const Duration(seconds: 3),
+      );
+
+      if (!mounted || !SingBox.instance.isConnected) return;
+
+      _applyTrafficStats(stats);
+    } catch (e) {
+      debugPrint('PrimeNet initial stats error: $e');
+    } finally {
+      _statsRequestRunning = false;
+    }
+  }
+
+  void _applyTrafficStats(dynamic stats) {
+    if (!mounted || stats == null) return;
+
+    if (!SingBox.instance.isConnected && !_connected) return;
+
+    try {
+      final downloadBytes = _number(stats.downloadSpeed);
+      final uploadBytes = _number(stats.uploadSpeed);
+
+      if (!downloadBytes.isFinite || !uploadBytes.isFinite) {
+        return;
+      }
+
+      final download = _formatSpeed(
+        downloadBytes < 0 ? 0 : downloadBytes,
+      );
+
+      final upload = _formatSpeed(
+        uploadBytes < 0 ? 0 : uploadBytes,
+      );
+
+      final uploadTotal =
+          _totalBytes(stats.uploadTotal);
+      final downloadTotal =
+          _totalBytes(stats.downloadTotal);
+
+      if (uploadTotal >= 0 && downloadTotal >= 0) {
+        _pendingUploadTotal = uploadTotal;
+        _pendingDownloadTotal = downloadTotal;
+
+        if (_usageSessionId.isEmpty) {
+          _usageSessionId = _newUsageSessionId();
+        }
+
+        unawaited(_sendUsageTotals());
+      }
+
+      if (_download == download &&
+          _upload == upload &&
+          _connected) {
+        return;
+      }
+
+      setState(() {
+        _connected = true;
+        _connecting = false;
+        _download = download;
+        _upload = upload;
+      });
+    } catch (e) {
+      debugPrint('PrimeNet traffic reading error: $e');
+    }
+  }
+
+  int _totalBytes(dynamic value) {
+    if (value is int) return value < 0 ? 0 : value;
+    if (value is num) {
+      if (!value.isFinite || value < 0) return 0;
+      return value.toInt();
+    }
+
+    final parsed = int.tryParse(value?.toString() ?? '');
+    if (parsed != null) return parsed < 0 ? 0 : parsed;
+
+    final decimal =
+        double.tryParse(value?.toString() ?? '');
+
+    if (decimal == null ||
+        !decimal.isFinite ||
+        decimal < 0) {
+      return 0;
+    }
+
+    return decimal.toInt();
+  }
+
+  Future<void> _sendUsageTotals() async {
+    if (_usageReportRunning ||
+        _deviceId.isEmpty ||
+        _token.isEmpty ||
+        _usageSessionId.isEmpty ||
+        (!SingBox.instance.isConnected && !_connected)) {
+      return;
+    }
+
+    _usageReportRunning = true;
+
+    try {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 20)
+        ..idleTimeout = const Duration(seconds: 20);
+
+      try {
+        final uri = Uri.parse('$panelUrl/api/client/usage');
+
+        final request = await client.postUrl(uri).timeout(
+              const Duration(seconds: 25),
+            );
+
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/json',
+        );
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/json',
+        );
+        request.headers.set('X-Device-Id', _deviceId);
+        request.headers.set('X-Device-Name', 'Android device');
+        request.headers.set(
+          'X-Device-Platform',
+          Platform.operatingSystem,
+        );
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $_token',
+        );
+
+        final sentUpload = _pendingUploadTotal;
+        final sentDownload = _pendingDownloadTotal;
+
+        request.write(jsonEncode({
+          'device_id': _deviceId,
+          'session_id': _usageSessionId,
+          'upload_total': sentUpload,
+          'download_total': sentDownload,
+        }));
+
+        final response = await request.close().timeout(
+              const Duration(seconds: 25),
+            );
+
+        final body = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 20));
+
+        if (response.statusCode == 401 ||
+            response.statusCode == 403) {
+          debugPrint(
+            'PrimeNet usage report rejected: HTTP '
+            '${response.statusCode} $body',
+          );
+        } else if (response.statusCode < 200 ||
+            response.statusCode >= 300) {
+          debugPrint(
+            'PrimeNet usage report failed: HTTP '
+            '${response.statusCode} $body',
+          );
+        } else {
+          try {
+            final decoded = jsonDecode(body);
+
+            if (decoded is Map) {
+              final used = decoded['traffic_used_bytes'];
+
+              if (used != null && mounted) {
+                final profile = _account['profile'];
+
+                if (profile is Map) {
+                  final updatedProfile =
+                      Map<String, dynamic>.from(profile);
+
+                  updatedProfile['traffic_used_bytes'] = used;
+
+                  setState(() {
+                    _account['profile'] = updatedProfile;
+                  });
+                }
+              }
+
+              if (decoded['quota_reached'] == true ||
+                  decoded['can_connect'] == false) {
+                debugPrint(
+                  'PrimeNet account quota has been reached.',
+                );
+              }
+            }
+          } catch (e) {
+            debugPrint(
+              'PrimeNet usage response parsing error: $e',
+            );
+          }
+        }
+      } finally {
+        client.close(force: true);
+      }
+    } catch (e) {
+      debugPrint('PrimeNet usage reporting error: $e');
+    } finally {
+      _usageReportRunning = false;
+
+      // If newer statistics arrived during the request,
+      // send the latest cumulative totals as well.
+      if (mounted &&
+          (SingBox.instance.isConnected || _connected)) {
+        // The next statistics update will retry if necessary.
+      }
+    }
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red.shade800,
+        duration: const Duration(seconds: 6),
+      ),
+    );
+  }
+
+  void _resetConnection() {
+    if (!mounted) return;
+
+    _pingTimer?.cancel();
+    _statsRequestRunning = false;
+
+    setState(() {
+      _connecting = false;
+      _connected = false;
+      _pingRunning = false;
+      _connectionStartedAt = null;
+      _connectionTime = '00:00:00';
+      _download = '0 KB/s';
+      _upload = '0 KB/s';
+      _ping = '-- ms';
+    });
+
+    _usageSessionId = '';
+    _pendingUploadTotal = 0;
+    _pendingDownloadTotal = 0;
+  }
+
+  double _number(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  String _formatSpeed(double bytes) {
+    if (bytes < 1024) {
+      return '${bytes.toStringAsFixed(0)} B/s';
+    }
+
+    if (bytes < 1048576) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+    }
+
+    if (bytes < 1073741824) {
+      return '${(bytes / 1048576).toStringAsFixed(2)} MB/s';
+    }
+
+    return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
+  }
+
+  String _formatDuration(Duration duration) {
+    final h = duration.inHours.toString().padLeft(2, '0');
+    final m =
+        (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final s =
+        (duration.inSeconds % 60).toString().padLeft(2, '0');
+
+    return '$h:$m:$s';
+  }
+
+  void _updateConnectionClock() {
+    if (!mounted || (!_connecting && !_connected)) return;
+
+    final started = _connectionStartedAt;
+    if (started == null) return;
+
+    setState(() {
+      _connectionTime = _formatDuration(
+        DateTime.now().difference(started),
+      );
+    });
+  }
+
+  void _schedulePing() {
+    if (!_connected || _pingRunning) return;
+
+    _pingTimer?.cancel();
+    _pingRunning = true;
+
+    if (mounted) {
+      setState(() => _ping = '-- ms');
+    }
+
+    _pingTimer = Timer(
+      const Duration(seconds: 2),
+      _measurePing,
+    );
+  }
+
+  Future<void> _measurePing() async {
+    if (!mounted || !_connected) {
+      _pingRunning = false;
+      return;
+    }
+
+    final server = _value(_config, 'server');
+    final port = int.tryParse(_value(_config, 'port')) ?? 0;
+
+    if (server.isEmpty || port < 1 || port > 65535) {
+      if (mounted) {
+        setState(() {
+          _ping = '-- ms';
+          _pingRunning = false;
+        });
+      }
+      return;
+    }
+
+    Socket? socket;
+    final watch = Stopwatch()..start();
+
+    try {
+      socket = await Socket.connect(
+        server,
+        port,
+        timeout: const Duration(seconds: 5),
+      );
+
+      watch.stop();
+
+      if (!mounted || !_connected) {
+        _pingRunning = false;
+        return;
+      }
+
+      setState(() {
+        _ping = '${watch.elapsedMilliseconds} ms';
+        _pingRunning = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _ping = '-- ms';
+          _pingRunning = false;
+        });
+      } else {
+        _pingRunning = false;
+      }
+    } finally {
+      socket?.destroy();
+    }
+  }
+
+  String _findToken(Map<dynamic, dynamic> data) {
+    final direct = data['token'] ??
+        data['access_token'] ??
+        data['session_token'];
+
+    if (direct != null && direct.toString().isNotEmpty) {
+      return direct.toString();
+    }
+
+    for (final key in [
+      'data',
+      'session',
+      'result',
+      'activation',
+      'account',
+      'user',
+      'client',
+    ]) {
+      final nested = data[key];
+
+      if (nested is Map) {
+        final found = _findToken(nested);
+        if (found.isNotEmpty) return found;
+      }
+    }
+
+    return '';
+  }
+
+  bool _asBool(dynamic value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+
+    return const {
+      'true',
+      '1',
+      'yes',
+      'enabled',
+      'active',
+    }.contains(
+      value?.toString().trim().toLowerCase() ?? '',
+    );
+  }
+
+  String _firstString(
+    Map<dynamic, dynamic> data,
+    List<String> keys, [
+    String fallback = '',
+  ]) {
+    for (final key in keys) {
+      final value = data[key];
+
+      if (value != null &&
+          value.toString().trim().isNotEmpty) {
+        return value.toString().trim();
+      }
+    }
+
+    return fallback;
+  }
+
+  Future<Map<String, dynamic>> _request(String path) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 30)
+      ..idleTimeout = const Duration(seconds: 30);
+
+    try {
+      final uri = Uri.parse('$panelUrl$path');
+
+      final request = await client.getUrl(uri).timeout(
+            const Duration(seconds: 35),
+          );
+
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
+
+      request.headers.set('X-Device-Id', _deviceId);
+      request.headers.set('X-Device-Name', 'Android device');
+      request.headers.set(
+        'X-Device-Platform',
+        Platform.operatingSystem,
+      );
+
+      if (_token.isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $_token',
+        );
+      }
+
+      final response = await request.close().timeout(
+            const Duration(seconds: 35),
+          );
+
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 25));
+
+      Map<String, dynamic> data;
+
+      try {
+        final decoded = jsonDecode(body);
+
+        if (decoded is! Map) {
+          throw const FormatException(
+            'Invalid panel response.',
+          );
+        }
+
+        data = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        throw HttpException(
+          'Panel returned an invalid response '
+          '(HTTP ${response.statusCode}).',
+        );
+      }
+
+      if (response.statusCode == 401 ||
+          response.statusCode == 403) {
+        throw _SessionRejectedException(
+          (data['message'] ??
+                  data['error'] ??
+                  data['code'] ??
+                  'The panel could not verify this session.')
+              .toString(),
+        );
+      }
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        throw HttpException(
+          (data['message'] ??
+                  data['error'] ??
+                  'Panel request failed.')
+              .toString(),
+        );
+      }
+
+      return data;
+    } on TimeoutException {
+      throw TimeoutException(
+        'The panel did not respond in time. '
+        'Your saved account has been kept.',
+      );
+    } on SocketException {
+      throw const SocketException(
+        'The panel could not be reached. '
+        'Check your internet connection.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  bool _supportedType(String type) =>
+      const {
+        'vless',
+        'vmess',
+        'trojan',
+        'shadowsocks',
+      }.contains(type.toLowerCase());
+
+  Map<String, dynamic>? _findVpnOutbound(
+    Map<String, dynamic> server,
+    Map<String, dynamic> data,
+  ) {
+    final direct = server['outbound'];
+
+    if (direct is Map) {
+      final item = Map<String, dynamic>.from(direct);
+      final type =
+          (item['type'] ?? '').toString().toLowerCase();
+
+      if (_supportedType(type)) return item;
+    }
+
+    final candidates = <dynamic>[
+      server['outbounds'],
+      data['outbounds'],
+      if (data['config'] is Map)
+        (data['config'] as Map)['outbounds'],
+    ];
+
+    for (final candidate in candidates) {
+      if (candidate is! List) continue;
+
+      for (final item in candidate) {
+        if (item is! Map) continue;
+
+        final type =
+            (item['type'] ?? '').toString().toLowerCase();
+
+        if (_supportedType(type)) {
+          return Map<String, dynamic>.from(item);
+        }
+      }
+    }
+
+    final type =
+        (server['type'] ?? '').toString().toLowerCase();
+
+    if (_supportedType(type)) {
+      return Map<String, dynamic>.from(server);
+    }
+
+    final oldConfig = data['config'];
+
+    if (oldConfig is Map) {
+      final oldType =
+          (oldConfig['type'] ?? '').toString().toLowerCase();
+
+      if (_supportedType(oldType)) {
+        return Map<String, dynamic>.from(oldConfig);
+      }
+    }
+
+    return null;
+  }
+
+  Map<String, dynamic>? _normalizeSession(
+    Map<String, dynamic> data,
+  ) {
+    dynamic rawProfile = data['profile'];
+
+    if (rawProfile is! Map) {
+      rawProfile = {
+        'status': data['status'] ?? '',
+        'can_connect': data['can_connect'] ?? false,
+        'custom_message': data['custom_message'] ?? '',
+        'expires': data['expires'] ?? '',
+        'quota_bytes': data['quota_bytes'] ?? 0,
+        'traffic_used_bytes':
+            data['traffic_used_bytes'] ?? 0,
+      };
+    }
+
+    final profile = Map<String, dynamic>.from(rawProfile);
+
+    final status =
+        (profile['status'] ?? data['status'] ?? '')
+            .toString()
+            .toLowerCase();
+
+    final canConnect = profile.containsKey('can_connect')
+        ? _asBool(profile['can_connect'])
+        : data.containsKey('can_connect')
+            ? _asBool(data['can_connect'])
+            : _isActiveStatus(status);
+
+    dynamic rawServers = data['servers'];
+    Map<String, dynamic>? server;
+
+    if (rawServers is List && rawServers.isNotEmpty) {
+      final first = rawServers.first;
+
+      if (first is Map) {
+        server = Map<String, dynamic>.from(first);
+      }
+    }
+
+    if (server == null && data['config'] is Map) {
+      server = Map<String, dynamic>.from(
+        data['config'] as Map,
+      );
+    }
+
+    if (server == null && data['outbounds'] is List) {
+      server = data;
+    }
+
+    if (server == null) return null;
+
+    final fullConfigCandidate =
+        data['singbox_config'] ??
+        data['full_config'] ??
+        (data['config'] is Map &&
+                (data['config'] as Map).containsKey('inbounds')
+            ? data['config']
+            : null);
+
+    Map<String, dynamic>? fullConfig;
+
+    if (fullConfigCandidate is Map &&
+        fullConfigCandidate['inbounds'] is List &&
+        fullConfigCandidate['outbounds'] is List) {
+      fullConfig =
+          Map<String, dynamic>.from(fullConfigCandidate);
+    }
+
+    final outbound = _findVpnOutbound(server, data);
+
+    if (outbound == null && fullConfig == null) {
+      return null;
+    }
+
+    final rawOutbounds =
+        server['outbounds'] ??
+        data['outbounds'] ??
+        (data['config'] is Map
+            ? (data['config'] as Map)['outbounds']
+            : null);
+
+    final suppliedOutbounds =
+        <Map<String, dynamic>>[];
+
+    if (rawOutbounds is List) {
+      for (final item in rawOutbounds) {
+        if (item is Map) {
+          suppliedOutbounds.add(
+            Map<String, dynamic>.from(item),
+          );
+        }
+      }
+    }
+
+    if (outbound != null) {
+      final outboundTag =
+          (outbound['tag'] ?? 'primenet').toString();
+
+      final exists = suppliedOutbounds.any(
+        (item) =>
+            (item['tag'] ?? '').toString() == outboundTag,
+      );
+
+      if (!exists) {
+        suppliedOutbounds.add(outbound);
+      }
+    }
+
+    final mainTag =
+        (outbound?['tag'] ?? 'primenet').toString();
+
+    final serverAddress = _firstString(
+      server,
+      ['server', 'address', 'server_address'],
+      (outbound?['server'] ?? '').toString(),
+    );
+
+    final serverPort = server['server_port'] ??
+        server['port'] ??
+        outbound?['server_port'] ??
+        '';
+
+    final protocol = _firstString(
+      server,
+      ['protocol'],
+      (outbound?['type'] ?? '').toString(),
+    );
+
+    final config = <String, dynamic>{
+      'server': serverAddress,
+      'port': serverPort,
+      'protocol': protocol,
+      'outbound': outbound,
+      'outbounds': suppliedOutbounds,
+      'tag': mainTag,
+      'can_connect': canConnect,
+      if (fullConfig != null) 'full_config': fullConfig,
+    };
+
+    return {
+      ...data,
+      'profile': profile,
+      'servers': data['servers'] is List
+          ? data['servers']
+          : [server],
+      'config': config,
+      'status': status,
+      'can_connect': canConnect,
+      'custom_message':
+          profile['custom_message'] ?? profile['note'] ?? '',
+    };
+  }
+
+  Future<void> _saveCachedSession(
+    Map<String, dynamic> data,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setString(
+      _cachedSessionKey,
+      jsonEncode(data),
+    );
+
+    if (_token.isNotEmpty) {
+      await prefs.setString(_cachedTokenKey, _token);
+    }
+  }
+
+  Future<void> _applySession(
+    Map<String, dynamic> normalized,
+  ) async {
+    final config = Map<String, dynamic>.from(
+      normalized['config'] as Map,
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+
+    final message =
+        (normalized['custom_message'] ?? '').toString();
+
+    final read =
+        prefs.getBool('primenet_message_read') ?? false;
+
+    if (!mounted) return;
+
+    setState(() {
+      _account = normalized;
+      _config = config;
+      _customMessage = message;
+      _hasUnreadMessage = message.isNotEmpty && !read;
+      _loading = false;
+      _sessionRejected = false;
+    });
+  }
+
+  bool _hasUsableCachedSession() {
+    if (_sessionRejected ||
+        _config.isEmpty ||
+        _account.isEmpty) {
+      return false;
+    }
+
+    final profile = _account['profile'];
+    if (profile is! Map) return false;
+
+    final status =
+        (profile['status'] ?? '').toString().toLowerCase();
+
+    final permitted = _account.containsKey('can_connect')
+        ? _asBool(_account['can_connect'])
+        : _asBool(profile['can_connect']);
+
+    return permitted && _isActiveStatus(status);
+  }
+
+  Future<void> _clearRejectedCache() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.remove(_cachedSessionKey);
+    await prefs.remove(_cachedTokenKey);
+
+    if (mounted) {
+      setState(() {
+        _account = {};
+        _config = {};
+        _customMessage = '';
+        _hasUnreadMessage = false;
+        _sessionRejected = true;
+      });
+    }
+  }
+
+  Future<void> _refreshSession({
+    bool silent = false,
+  }) async {
+    if (_refreshing) return;
+
+    _refreshing = true;
+
+    try {
+      await _loadCredentials();
+
+      if (_deviceId.isEmpty || _token.isEmpty) {
+        if (mounted) {
+          setState(() => _loading = false);
+        }
+        return;
+      }
+
+      final data = await _request('/api/client/session');
+
+      if (data['success'] == false) {
+        throw _SessionRejectedException(
+          (data['error'] ??
+                  data['message'] ??
+                  'The panel did not confirm the account.')
+              .toString(),
+        );
+      }
+
+      final normalized = _normalizeSession(data);
+
+      if (normalized == null) {
+        throw Exception(
+          'The panel did not return a usable VPN configuration.',
+        );
+      }
+
+      final profile = normalized['profile'];
+
+      final status = profile is Map
+          ? (profile['status'] ?? '')
+              .toString()
+              .toLowerCase()
+          : '';
+
+      if (normalized['can_connect'] != true ||
+          !_isActiveStatus(status)) {
+        if (status == 'expired' ||
+            status == 'inactive' ||
+            status == 'revoked' ||
+            status == 'quota_reached' ||
+            normalized['can_connect'] != true) {
+          if (SingBox.instance.isConnected) {
+            await SingBox.instance.disconnect();
+          }
+
+          _resetConnection();
+          await _clearRejectedCache();
+        }
+
+        return;
+      }
+
+      await _saveCachedSession(normalized);
+      await _applySession(normalized);
+    } on _SessionRejectedException catch (e) {
+      await _clearRejectedCache();
+
+      if (!silent) {
+        _showError('Panel session check failed: ${e.message}');
+      }
+    } catch (e) {
+      if (!_hasUsableCachedSession() && mounted) {
+        setState(() => _loading = false);
+
+        if (!silent) {
+          _showError('Unable to load account: $e');
+        }
+      } else if (mounted) {
+        setState(() => _loading = false);
+      }
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  String _value(
+    Map<String, dynamic> data,
+    String key, [
+    String fallback = '',
+  ]) =>
+      (data[key] ?? fallback).toString().trim();
+
+  List<Map<String, dynamic>> _preparePanelOutbounds(
+    Map<String, dynamic> config,
+  ) {
+    final main = config['outbound'];
+
+    if (main is! Map) {
+      throw Exception(
+        'The panel did not provide a VPN outbound.',
+      );
+    }
+
+    final mainOutbound =
+        Map<String, dynamic>.from(main);
+
+    final mainType =
+        (mainOutbound['type'] ?? '').toString().toLowerCase();
+
+    if (!_supportedType(mainType)) {
+      throw Exception(
+        'Unsupported panel VPN protocol: $mainType',
+      );
+    }
+
+    final server =
+        (mainOutbound['server'] ?? '').toString().trim();
+
+    final port = int.tryParse(
+      (mainOutbound['server_port'] ?? '').toString(),
+    );
+
+    if (server.isEmpty) {
+      throw Exception('Panel VPN server address is missing.');
+    }
+
+    if (port == null || port < 1 || port > 65535) {
+      throw Exception('Panel VPN server port is invalid.');
+    }
+
+    if (mainType == 'vless' || mainType == 'vmess') {
+      final uuid = (mainOutbound['uuid'] ??
+              mainOutbound['id'] ??
+              mainOutbound['password'] ??
+              '')
+          .toString()
+          .trim();
+
+      if (uuid.isEmpty) {
+        throw Exception(
+          'Panel returned missing $mainType credentials.',
+        );
+      }
+
+      mainOutbound['uuid'] = uuid;
+    }
+
+    if (mainType == 'trojan') {
+      final password = (mainOutbound['password'] ??
+              mainOutbound['uuid'] ??
+              mainOutbound['secret'] ??
+              '')
+          .toString();
+
+      if (password.isEmpty) {
+        throw Exception(
+          'Panel returned missing Trojan credentials.',
+        );
+      }
+
+      mainOutbound['password'] = password;
+    }
+
+    if (mainType == 'shadowsocks') {
+      final method =
+          (mainOutbound['method'] ?? '').toString();
+
+      final password =
+          (mainOutbound['password'] ??
+                  mainOutbound['secret'] ??
+                  '')
+              .toString();
+
+      if (method.isEmpty || password.isEmpty) {
+        throw Exception(
+          'Panel returned incomplete Shadowsocks credentials.',
+        );
+      }
+
+      mainOutbound['password'] = password;
+    }
+
+    if ((mainOutbound['tag'] ?? '').toString().trim().isEmpty) {
+      mainOutbound['tag'] = 'primenet';
+    }
+
+    final mainTag =
+        mainOutbound['tag'].toString();
+
+    final result = <Map<String, dynamic>>[];
+    final seenTags = <String>{};
+
+    final raw = config['outbounds'];
+
+    if (raw is List) {
+      var index = 0;
+
+      for (final item in raw) {
+        index++;
+
+        if (item is! Map) continue;
+
+        final outbound = Map<String, dynamic>.from(item);
+
+        final type =
+            (outbound['type'] ?? '').toString().toLowerCase();
+
+        if (type.isEmpty ||
+            type == 'direct' ||
+            type == 'block') {
+          continue;
+        }
+
+        var tag =
+            (outbound['tag'] ?? '').toString().trim();
+
+        if (tag.isEmpty) {
+          tag = type == 'http' || type == 'socks'
+              ? 'prime-proxy-$index'
+              : 'prime-outbound-$index';
+
+          outbound['tag'] = tag;
+        }
+
+        if (tag == mainTag || !seenTags.add(tag)) {
+          continue;
+        }
+
+        result.add(outbound);
+      }
+    }
+
+    result.add(mainOutbound);
+
+    final availableTags = result
+        .map((item) => (item['tag'] ?? '').toString())
+        .toSet();
+
+    final detour =
+        (mainOutbound['detour'] ?? '').toString().trim();
+
+    if (detour.isNotEmpty &&
+        !availableTags.contains(detour)) {
+      throw Exception(
+        'The panel requires proxy "$detour", '
+        'but did not provide its outbound.',
+      );
+    }
+
+    return result;
+  }
+
+  Future<void> _connect() async {
+    if (_connecting) return;
+
+    if (_connected || SingBox.instance.isConnected) {
+      await _disconnect();
+      return;
+    }
+
+    if (_loading && _config.isEmpty) {
+      _showError('Your VPN account is still loading.');
+      return;
+    }
+
+    setState(() {
+      _connecting = true;
+      _connected = false;
+      _connectionStartedAt = null;
+      _connectionTime = '00:00:00';
+      _download = '0 KB/s';
+      _upload = '0 KB/s';
+      _ping = '-- ms';
+      _pingRunning = false;
+    });
+
+    _pingTimer?.cancel();
+
+    try {
+      final session = await _getSessionForConnection();
+
+      final profile = session['profile'];
+
+      if (profile is! Map) {
+        throw Exception('The saved account profile is invalid.');
+      }
+
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      final canConnect = session['can_connect'] == true ||
+          _asBool(profile['can_connect']);
+
+      if (!canConnect || !_isActiveStatus(status)) {
+        throw Exception(
+          'Your account is not active according to the panel.',
+        );
+      }
+
+      final latestConfig = Map<String, dynamic>.from(
+        session['config'] as Map,
+      );
+
+      // Start a new accounting session for this VPN tunnel.
+      _usageSessionId = _newUsageSessionId();
+      _pendingUploadTotal = 0;
+      _pendingDownloadTotal = 0;
+
+      final fullConfig = latestConfig['full_config'];
+
+      if (fullConfig is Map) {
+        final fullConfigJson = jsonEncode(fullConfig);
+
+        await SingBox.instance.checkConfig(fullConfigJson);
+
+        await SingBox.instance.connect(
+          fullConfigJson,
+          applyRules: false,
+          timeout: const Duration(seconds: 60),
+        );
+      } else {
+        final outbounds =
+            _preparePanelOutbounds(latestConfig);
+
+        final mainOutbound =
+            Map<String, dynamic>.from(
+          latestConfig['outbound'] as Map,
+        );
+
+        final mainTag =
+            (mainOutbound['tag'] ?? 'primenet').toString();
+
+        final panelOutboundJson = jsonEncode(outbounds);
+
+        await SingBox.instance.connect(
+          panelOutboundJson,
+          selectedTag: mainTag,
+          timeout: const Duration(seconds: 60),
+        );
+      }
+
+      if (!mounted) return;
+
+      if (!SingBox.instance.isConnected) {
+        throw Exception(
+          'The sing-box tunnel did not reach connected state.',
+        );
+      }
+
+      setState(() {
+        _config = latestConfig;
+        _account = session;
+        _connected = true;
+        _connecting = false;
+        _connectionStartedAt = DateTime.now();
+      });
+
+      await _readCurrentStats();
+      _schedulePing();
+    } on _SessionRejectedException catch (e) {
+      _resetConnection();
+      _showError(e.message);
+    } catch (e) {
+      _resetConnection();
+      _showError('Connection failed: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> _getSessionForConnection() async {
+    await _loadCredentials();
+
+    if (_deviceId.isEmpty || _token.isEmpty) {
+      if (_hasUsableCachedSession()) {
+        return _account;
+      }
+
+      throw Exception(
+        'Saved account credentials are missing. '
+        'Check account activation in Settings.',
+      );
+    }
+
+    try {
+      final data = await _request('/api/client/session');
+
+      if (data['success'] == false) {
+        throw _SessionRejectedException(
+          (data['error'] ??
+                  data['message'] ??
+                  'The panel did not confirm the account.')
+              .toString(),
+        );
+      }
+
+      final normalized = _normalizeSession(data);
+
+      if (normalized == null) {
+        throw Exception(
+          'The panel did not return a usable VPN configuration.',
+        );
+      }
+
+      final profile = normalized['profile'];
+
+      if (profile is! Map) {
+        throw Exception(
+          'The panel returned an invalid account profile.',
+        );
+      }
+
+      final status =
+          (profile['status'] ?? '').toString().toLowerCase();
+
+      if (normalized['can_connect'] != true ||
+          !_isActiveStatus(status)) {
+        await _clearRejectedCache();
+
+        throw _SessionRejectedException(
+          'The panel reports that this account is not '
+          'currently allowed to connect.',
+        );
+      }
+
+      await _saveCachedSession(normalized);
+      await _applySession(normalized);
+
+      return normalized;
+    } on _SessionRejectedException {
+      await _clearRejectedCache();
+      rethrow;
+    } catch (_) {
+      if (_hasUsableCachedSession()) {
+        return _account;
+      }
+
+      rethrow;
+    }
+  }
+
+  Future<void> _disconnect() async {
+    _pingTimer?.cancel();
+
+    // Send the latest available totals before stopping the tunnel.
+    if (SingBox.instance.isConnected) {
+      try {
+        final stats =
+            await SingBox.instance.getConnectionStats(
+          timeout: const Duration(seconds: 3),
+        );
+
+        if (stats != null) {
+          try {
+            _pendingUploadTotal =
+                _totalBytes(stats.uploadTotal);
+            _pendingDownloadTotal =
+                _totalBytes(stats.downloadTotal);
+          } catch (_) {}
+        }
+      } catch (e) {
+        debugPrint('PrimeNet final stats read error: $e');
+      }
+
+      // Report the final totals while the tunnel is still active.
+      if (_usageSessionId.isNotEmpty) {
+        await _sendUsageTotals();
+      }
+    }
+
+    try {
+      await SingBox.instance.disconnect();
+    } catch (e) {
+      _showError('Disconnect error: $e');
+    }
+
+    _resetConnection();
+  }
+
+  Future<void> _openNotifications() async {
+    await _refreshSession(silent: true);
+
+    if (!mounted) return;
+
+    final message = _customMessage.isEmpty
+        ? 'You have no new messages.'
+        : _customMessage;
+
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.setBool('primenet_message_read', true);
+
+    if (!mounted) return;
+
+    setState(() => _hasUnreadMessage = false);
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text(
+          'PrimeNet messages',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(
+            color: muted,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text(
+              'CLOSE',
+              style: TextStyle(color: cyan),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _connectionButton(double size) {
+    final ringColor =
+        _connected ? green : (_connecting ? orange : blue);
+
+    return GestureDetector(
+      onTap: _connecting ? null : _connect,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 350),
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: const Color(0xFF071B42),
+          border: Border.all(
+            color: ringColor,
+            width: 4,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: ringColor.withValues(alpha: 0.20),
+              blurRadius: 35,
+              spreadRadius: 5,
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              'P',
+              style: TextStyle(
+                color: blue,
+                fontSize: size * 0.49,
+                height: 1,
+                fontWeight: FontWeight.w900,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _connectionTime,
+              style: const TextStyle(
+                color: green,
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.5,
+              ),
+            ),
+            if (_connecting) ...[
+              const SizedBox(height: 7),
+              const SizedBox(
+                width: 17,
+                height: 17,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: orange,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _connectionStatus() {
+    final color =
+        _connected ? green : (_connecting ? orange : blue);
+
+    final text = _connected
+        ? 'CONNECTED'
+        : (_connecting ? 'CONNECTING...' : 'DISCONNECTED');
+
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: color,
+        fontSize: 16,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 1.2,
+      ),
+    );
+  }
+
+  Widget _serverCard() {
+    return Expanded(
+      child: Container(
+        height: 92,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 12,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1E43),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              'Server',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Row(
+              children: [
+                Text(
+                  '🇿🇦',
+                  style: TextStyle(fontSize: 25),
+                ),
+                SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'PRIME SERVER',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pingCard() {
+    return Expanded(
+      child: Container(
+        height: 92,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 15,
+          vertical: 12,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1E43),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: blue.withValues(alpha: 0.25),
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text(
+              'SERVER TCP',
+              style: TextStyle(
+                color: muted,
+                fontSize: 15,
+              ),
+            ),
+            const SizedBox(height: 10),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _ping,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _speedPanel() {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0B1E43),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: blue.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(17, 13, 17, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'LIVE SPEED',
+                style: TextStyle(
+                  color: muted,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ),
+          Divider(
+            height: 1,
+            color: blue.withValues(alpha: 0.2),
+          ),
+          SizedBox(
+            height: 88,
+            child: Row(
+              children: [
+                Expanded(
+                  child: _speedItem(
+                    icon: Icons.arrow_downward_rounded,
+                    label: 'DOWNLOAD',
+                    value: _connected ? _download : '0 KB/s',
+                    color: cyan,
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 88,
+                  color: blue.withValues(alpha: 0.2),
+                ),
+                Expanded(
+                  child: _speedItem(
+                    icon: Icons.arrow_upward_rounded,
+                    label: 'UPLOAD',
+                    value: _connected ? _upload : '0 KB/s',
+                    color: green,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _speedItem({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.10),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icon,
+              color: color,
+              size: 25,
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 10,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: navy,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final height = constraints.maxHeight;
+            final circleSize =
+                (height * 0.27).clamp(150.0, 200.0);
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 50,
+                    child: Row(
+                      children: [
+                        const Spacer(),
+                        const Text(
+                          'PRIME NET ',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                        const Text(
+                          'VPN',
+                          style: TextStyle(
+                            color: blue,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const Spacer(),
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: blue.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: IconButton(
+                            onPressed: _openNotifications,
+                            icon: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                const Icon(
+                                  Icons.notifications_rounded,
+                                  color: Colors.white,
+                                  size: 25,
+                                ),
+                                if (_hasUnreadMessage)
+                                  Positioned(
+                                    right: -2,
+                                    top: -2,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: const BoxDecoration(
+                                        color: orange,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(height: height * 0.055),
+                  Center(
+                    child: _connectionButton(
+                      circleSize.toDouble(),
+                    ),
+                  ),
+                  SizedBox(height: height * 0.025),
+                  _connectionStatus(),
+                  SizedBox(height: height * 0.025),
+                  Row(
+                    children: [
+                      _serverCard(),
+                      const SizedBox(width: 12),
+                      _pingCard(),
+                    ],
+                  ),
+                  SizedBox(height: height * 0.018),
+                  _speedPanel(),
+                  const Spacer(),
+                  const Text(
+                    'CREATED BY - NELISEKA AND R.MUKHETHWA',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
 
 class _SessionRejectedException implements Exception {
-final String message;
+  final String message;
 
-const _SessionRejectedException(this.message);
+  const _SessionRejectedException(this.message);
 
-@override
-String toString() => message;
+  @override
+  String toString() => message;
 }
