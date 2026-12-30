@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 class GuideScreen extends StatelessWidget {
@@ -44,11 +43,8 @@ class GuideScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 30),
           children: [
             _buildWelcomeCard(),
-
             const SizedBox(height: 27),
-
             const _SectionTitle('GETTING STARTED'),
-
             _GuideCard(
               number: '01',
               icon: Icons.vpn_key_rounded,
@@ -56,7 +52,6 @@ class GuideScreen extends StatelessWidget {
               description:
                   'Open Settings and select Enter Trial Code. Enter the code provided by your seller and submit it. Your code must be valid and your device must meet the activation requirements.',
             ),
-
             _GuideCard(
               number: '02',
               icon: Icons.wifi_rounded,
@@ -64,7 +59,6 @@ class GuideScreen extends StatelessWidget {
               description:
                   'Return to Home and use the connection button when your account and VPN configuration are ready. Android may ask you to approve the VPN connection.',
             ),
-
             _GuideCard(
               number: '03',
               icon: Icons.power_settings_new_rounded,
@@ -72,11 +66,8 @@ class GuideScreen extends StatelessWidget {
               description:
                   'When you have finished using the VPN, return to Home and use the connection button to disconnect.',
             ),
-
             const SizedBox(height: 18),
-
             const _SectionTitle('ACCOUNT & UPDATES'),
-
             _GuideCard(
               number: '04',
               icon: Icons.data_usage_rounded,
@@ -84,7 +75,6 @@ class GuideScreen extends StatelessWidget {
               description:
                   'Open the Usage section to view available account information, data usage and expiry details when successfully received from the panel.',
             ),
-
             _GuideCard(
               number: '05',
               icon: Icons.system_update_rounded,
@@ -92,7 +82,6 @@ class GuideScreen extends StatelessWidget {
               description:
                   'Open Settings and select Update VPN. Tap Check for Updates to look for a published release. If a newer version is available, download the APK and follow Android installation instructions.',
             ),
-
             _GuideCard(
               number: '06',
               icon: Icons.support_agent_rounded,
@@ -100,13 +89,9 @@ class GuideScreen extends StatelessWidget {
               description:
                   'Use Contact Owner in Settings or the WhatsApp contact button on Home if you need assistance with your account or application.',
             ),
-
             const SizedBox(height: 12),
-
             _buildSecurityCard(),
-
             const SizedBox(height: 25),
-
             const Center(
               child: Column(
                 children: [
@@ -150,21 +135,19 @@ class GuideScreen extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Color(0xFF12375F),
-            Color(0xFF102B4C),
+            Color(0xFF142A47),
+            Color(0xFF0D1C32),
             panel,
           ],
         ),
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: blue.withOpacity(0.45),
-          width: 1,
+          color: cyan.withValues(alpha: 0.18),
         ),
         boxShadow: [
           BoxShadow(
-            color: blue.withOpacity(0.10),
-            blurRadius: 24,
-            spreadRadius: 1,
+            color: blue.withValues(alpha: 0.08),
+            blurRadius: 17,
           ),
         ],
       ),
@@ -224,12 +207,11 @@ class GuideScreen extends StatelessWidget {
         color: panel,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: gold.withOpacity(0.45),
-          width: 1,
+          color: gold.withValues(alpha: 0.35),
         ),
         boxShadow: [
           BoxShadow(
-            color: gold.withOpacity(0.04),
+            color: gold.withValues(alpha: 0.04),
             blurRadius: 15,
           ),
         ],
@@ -300,9 +282,9 @@ class _SectionTitle extends StatelessWidget {
             title,
             style: const TextStyle(
               color: GuideScreen.cyan,
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
-              letterSpacing: 1.5,
+              letterSpacing: 1.4,
             ),
           ),
         ],
@@ -333,12 +315,11 @@ class _GuideCard extends StatelessWidget {
         color: GuideScreen.panel,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: GuideScreen.blue.withOpacity(0.22),
-          width: 1,
+          color: GuideScreen.cyan.withValues(alpha: 0.18),
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.10),
+            color: Colors.black.withValues(alpha: 0.10),
             blurRadius: 12,
             offset: const Offset(0, 5),
           ),
@@ -355,13 +336,13 @@ class _GuideCard extends StatelessWidget {
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  GuideScreen.blue.withOpacity(0.25),
-                  GuideScreen.cyan.withOpacity(0.08),
+                  GuideScreen.blue.withValues(alpha: 0.20),
+                  GuideScreen.cyan.withValues(alpha: 0.08),
                 ],
               ),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: GuideScreen.blue.withOpacity(0.18),
+                color: GuideScreen.cyan.withValues(alpha: 0.18),
               ),
             ),
             child: Icon(
