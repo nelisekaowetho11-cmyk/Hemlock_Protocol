@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -23,13 +22,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const Color green = Color(0xFF00D99A);
   static const Color orange = Color(0xFFFFA52E);
 
-  static const String panelUrl =
-      'https://primenet-vpn.onrender.com';
+  static const String panelUrl = 'https://primenet-vpn.onrender.com';
 
-  static const String _cachedSessionKey =
-      'primenet_cached_session';
-  static const String _cachedTokenKey =
-      'primenet_cached_token';
+  static const String _cachedSessionKey = 'primenet_cached_session';
+  static const String _cachedTokenKey = 'primenet_cached_token';
 
   Timer? _refreshTimer;
   Timer? _clockTimer;
@@ -54,7 +50,6 @@ class _HomeScreenState extends State<HomeScreen> {
   String _deviceId = '';
   String _token = '';
 
-  // These now display accumulated traffic, not fluctuating speed.
   String _download = '0 B';
   String _upload = '0 B';
 
@@ -86,8 +81,9 @@ class _HomeScreenState extends State<HomeScreen> {
       (_) => _updateConnectionClock(),
     );
 
+    // Check the panel frequently so revoked or killed trials are detected quickly.
     _refreshTimer = Timer.periodic(
-      const Duration(seconds: 60),
+      const Duration(seconds: 2),
       (_) => _refreshSession(silent: true),
     );
   }
@@ -156,8 +152,7 @@ class _HomeScreenState extends State<HomeScreen> {
         '';
 
     if (_token.isEmpty) {
-      final activation =
-          prefs.getString('primenet_trial_activation');
+      final activation = prefs.getString('primenet_trial_activation');
 
       if (activation != null && activation.isNotEmpty) {
         try {
@@ -214,10 +209,9 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
-      final message = (profile['custom_message'] ??
-              profile['note'] ??
-              '')
-          .toString();
+      final message =
+          (profile['custom_message'] ?? profile['note'] ?? '')
+              .toString();
 
       final read =
           prefs.getBool('primenet_message_read') ?? false;
@@ -430,8 +424,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final parsed = int.tryParse(value?.toString() ?? '');
     if (parsed != null) return parsed < 0 ? 0 : parsed;
 
-    final decimal =
-        double.tryParse(value?.toString() ?? '');
+    final decimal = double.tryParse(value?.toString() ?? '');
 
     if (decimal == null ||
         !decimal.isFinite ||
@@ -509,10 +502,7 @@ class _HomeScreenState extends State<HomeScreen> {
             'application/json',
           );
           request.headers.set('X-Device-Id', _deviceId);
-          request.headers.set(
-            'X-Device-Name',
-            'Android device',
-          );
+          request.headers.set('X-Device-Name', 'Android device');
           request.headers.set(
             'X-Device-Platform',
             Platform.operatingSystem,
@@ -650,6 +640,23 @@ class _HomeScreenState extends State<HomeScreen> {
     _pendingUploadTotal = 0;
     _pendingDownloadTotal = 0;
     _usageReportQueued = false;
+  }
+
+  Future<void> _disconnectForRejectedSession() async {
+    _pingTimer?.cancel();
+    _usageReportTimer?.cancel();
+
+    try {
+      if (SingBox.instance.isConnected) {
+        await SingBox.instance.disconnect().timeout(
+          const Duration(seconds: 3),
+        );
+      }
+    } catch (e) {
+      debugPrint('PrimeNet rejected-session disconnect: $e');
+    } finally {
+      _resetConnection();
+    }
   }
 
   String _formatDuration(Duration duration) {
@@ -808,14 +815,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<Map<String, dynamic>> _request(String path) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..idleTimeout = const Duration(seconds: 20);
+      ..connectionTimeout = const Duration(seconds: 3)
+      ..idleTimeout = const Duration(seconds: 4);
 
     try {
       final uri = Uri.parse('$panelUrl$path');
 
       final request = await client.getUrl(uri).timeout(
-            const Duration(seconds: 20),
+            const Duration(seconds: 4),
           );
 
       request.headers.set(
@@ -838,13 +845,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final response = await request.close().timeout(
-            const Duration(seconds: 20),
+            const Duration(seconds: 4),
           );
 
       final body = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 3));
 
       Map<String, dynamic> data;
 
@@ -852,9 +859,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final decoded = jsonDecode(body);
 
         if (decoded is! Map) {
-          throw const FormatException(
-            'Invalid panel response.',
-          );
+          throw const FormatException('Invalid panel response.');
         }
 
         data = Map<String, dynamic>.from(decoded);
@@ -1012,8 +1017,7 @@ class _HomeScreenState extends State<HomeScreen> {
         'custom_message': data['custom_message'] ?? '',
         'expires': data['expires'] ?? '',
         'quota_bytes': data['quota_bytes'] ?? 0,
-        'traffic_used_bytes':
-            data['traffic_used_bytes'] ?? 0,
+        'traffic_used_bytes': data['traffic_used_bytes'] ?? 0,
       };
     }
 
@@ -1083,8 +1087,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ? (data['config'] as Map)['outbounds']
             : null);
 
-    final suppliedOutbounds =
-        <Map<String, dynamic>>[];
+    final suppliedOutbounds = <Map<String, dynamic>>[];
 
     if (rawOutbounds is List) {
       for (final item in rawOutbounds) {
@@ -1282,25 +1285,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (normalized['can_connect'] != true ||
           !_isActiveStatus(status)) {
-        if (status == 'expired' ||
-            status == 'inactive' ||
-            status == 'revoked' ||
-            status == 'quota_reached' ||
-            normalized['can_connect'] != true) {
-          if (SingBox.instance.isConnected) {
-            await SingBox.instance.disconnect();
-          }
-
-          _resetConnection();
-          await _clearRejectedCache();
-        }
-
+        await _disconnectForRejectedSession();
+        await _clearRejectedCache();
         return;
       }
 
       await _saveCachedSession(normalized);
       await _applySession(normalized);
     } on _SessionRejectedException catch (e) {
+      // A 401/403 means the panel rejected the account.
+      // Disconnect immediately instead of only clearing local data.
+      await _disconnectForRejectedSession();
       await _clearRejectedCache();
 
       if (!silent) {
@@ -1339,8 +1334,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final mainOutbound =
-        Map<String, dynamic>.from(main);
+    final mainOutbound = Map<String, dynamic>.from(main);
 
     final mainType =
         (mainOutbound['type'] ?? '').toString().toLowerCase();
@@ -1557,8 +1551,7 @@ class _HomeScreenState extends State<HomeScreen> {
           timeout: const Duration(seconds: 60),
         );
       } else {
-        final outbounds =
-            _preparePanelOutbounds(latestConfig);
+        final outbounds = _preparePanelOutbounds(latestConfig);
 
         final mainOutbound =
             Map<String, dynamic>.from(
@@ -1597,7 +1590,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _readCurrentStats();
       _schedulePing();
     } on _SessionRejectedException catch (e) {
-      _resetConnection();
+      await _disconnectForRejectedSession();
       _showError(e.message);
     } catch (e) {
       _resetConnection();
