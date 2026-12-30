@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -24,6 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const String panelUrl =
       'https://primenet-vpn.onrender.com';
+
   static const String _cachedSessionKey =
       'primenet_cached_session';
   static const String _cachedTokenKey =
@@ -51,11 +53,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _deviceId = '';
   String _token = '';
-  String _download = '0 KB/s';
-  String _upload = '0 KB/s';
+
+  // These now display accumulated traffic, not fluctuating speed.
+  String _download = '0 B';
+  String _upload = '0 B';
+
   String _connectionTime = '00:00:00';
   String _ping = '-- ms';
   String _customMessage = '';
+  String _serverLocation = 'PRIME SERVER';
 
   String _usageSessionId = '';
 
@@ -223,6 +229,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _config = Map<String, dynamic>.from(config);
         _customMessage = message;
         _hasUnreadMessage = message.isNotEmpty && !read;
+        _serverLocation = _locationFor(normalized, config);
       });
     } catch (_) {
       await prefs.remove(_cachedSessionKey);
@@ -347,38 +354,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!SingBox.instance.isConnected && !_connected) return;
 
     try {
-      final downloadBytes = _number(stats.downloadSpeed);
-      final uploadBytes = _number(stats.uploadSpeed);
-
-      if (!downloadBytes.isFinite || !uploadBytes.isFinite) {
-        return;
-      }
-
-      final download = _formatSpeed(
-        downloadBytes < 0 ? 0 : downloadBytes,
-      );
-
-      final upload = _formatSpeed(
-        uploadBytes < 0 ? 0 : uploadBytes,
-      );
-
       final uploadTotal = _totalBytes(stats.uploadTotal);
       final downloadTotal = _totalBytes(stats.downloadTotal);
 
-      if (uploadTotal >= 0 && downloadTotal >= 0) {
-        _pendingUploadTotal = uploadTotal;
-        _pendingDownloadTotal = downloadTotal;
+      _pendingUploadTotal = uploadTotal;
+      _pendingDownloadTotal = downloadTotal;
 
-        if (_usageSessionId.isEmpty) {
-          _usageSessionId = _newUsageSessionId();
-        }
-
-        _scheduleUsageReport();
+      if (_usageSessionId.isEmpty) {
+        _usageSessionId = _newUsageSessionId();
       }
+
+      final download = _formatBytes(downloadTotal);
+      final upload = _formatBytes(uploadTotal);
 
       if (_download == download &&
           _upload == upload &&
           _connected) {
+        _scheduleUsageReport();
         return;
       }
 
@@ -388,9 +380,31 @@ class _HomeScreenState extends State<HomeScreen> {
         _download = download;
         _upload = upload;
       });
+
+      _scheduleUsageReport();
     } catch (e) {
       debugPrint('PrimeNet traffic reading error: $e');
     }
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) {
+      return '$bytes B';
+    }
+
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    }
+
+    if (bytes < 1024 * 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+
+    return '${(bytes / (1024 * 1024 * 1024 * 1024)).toStringAsFixed(2)} TB';
   }
 
   void _scheduleUsageReport() {
@@ -524,19 +538,8 @@ class _HomeScreenState extends State<HomeScreen> {
               .join()
               .timeout(const Duration(seconds: 10));
 
-          if (response.statusCode == 401 ||
-              response.statusCode == 403) {
-            debugPrint(
-              'PrimeNet usage report rejected: '
-              'HTTP ${response.statusCode} $body',
-            );
-          } else if (response.statusCode < 200 ||
-              response.statusCode >= 300) {
-            debugPrint(
-              'PrimeNet usage report failed: '
-              'HTTP ${response.statusCode} $body',
-            );
-          } else {
+          if (response.statusCode >= 200 &&
+              response.statusCode < 300) {
             successful = true;
 
             try {
@@ -559,27 +562,23 @@ class _HomeScreenState extends State<HomeScreen> {
                     });
                   }
                 }
-
-                if (decoded['quota_reached'] == true ||
-                    decoded['can_connect'] == false) {
-                  debugPrint(
-                    'PrimeNet account quota has been reached.',
-                  );
-                }
               }
             } catch (e) {
               debugPrint(
                 'PrimeNet usage response parsing error: $e',
               );
             }
+          } else {
+            debugPrint(
+              'PrimeNet usage report failed: '
+              'HTTP ${response.statusCode} $body',
+            );
           }
         } finally {
           client.close(force: true);
         }
 
-        if (!successful) {
-          break;
-        }
+        if (!successful) break;
 
         final newerTotals =
             _pendingUploadTotal != sentUpload ||
@@ -642,8 +641,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _pingRunning = false;
       _connectionStartedAt = null;
       _connectionTime = '00:00:00';
-      _download = '0 KB/s';
-      _upload = '0 KB/s';
+      _download = '0 B';
+      _upload = '0 B';
       _ping = '-- ms';
     });
 
@@ -651,27 +650,6 @@ class _HomeScreenState extends State<HomeScreen> {
     _pendingUploadTotal = 0;
     _pendingDownloadTotal = 0;
     _usageReportQueued = false;
-  }
-
-  double _number(dynamic value) {
-    if (value is num) return value.toDouble();
-    return double.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  String _formatSpeed(double bytes) {
-    if (bytes < 1024) {
-      return '${bytes.toStringAsFixed(0)} B/s';
-    }
-
-    if (bytes < 1048576) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
-    }
-
-    if (bytes < 1073741824) {
-      return '${(bytes / 1048576).toStringAsFixed(2)} MB/s';
-    }
-
-    return '${(bytes / 1073741824).toStringAsFixed(2)} GB/s';
   }
 
   String _formatDuration(Duration duration) {
@@ -739,7 +717,7 @@ class _HomeScreenState extends State<HomeScreen> {
       socket = await Socket.connect(
         server,
         port,
-        timeout: const Duration(seconds: 5),
+        timeout: const Duration(seconds: 10),
       );
 
       watch.stop();
@@ -756,7 +734,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _ping = '-- ms';
+          _ping = 'TIMEOUT';
           _pingRunning = false;
         });
       } else {
@@ -989,6 +967,39 @@ class _HomeScreenState extends State<HomeScreen> {
     return null;
   }
 
+  String _locationFor(
+    Map<String, dynamic> session,
+    Map<String, dynamic> config,
+  ) {
+    final servers = session['servers'];
+
+    if (servers is List && servers.isNotEmpty) {
+      final selected = servers.first;
+
+      if (selected is Map) {
+        final location = _firstString(
+          selected,
+          [
+            'location',
+            'city',
+            'region',
+            'name',
+            'server_name',
+          ],
+        );
+
+        if (location.isNotEmpty) return location;
+      }
+    }
+
+    final location = _firstString(
+      config,
+      ['location', 'city', 'region', 'server_name'],
+    );
+
+    return location.isEmpty ? 'PRIME SERVER' : location;
+  }
+
   Map<String, dynamic>? _normalizeSession(
     Map<String, dynamic> data,
   ) {
@@ -1127,6 +1138,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'outbounds': suppliedOutbounds,
       'tag': mainTag,
       'can_connect': canConnect,
+      'location': _locationFor(data, server),
       if (fullConfig != null) 'full_config': fullConfig,
     };
 
@@ -1183,6 +1195,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _hasUnreadMessage = message.isNotEmpty && !read;
       _loading = false;
       _sessionRejected = false;
+      _serverLocation = _locationFor(normalized, config);
     });
   }
 
@@ -1492,8 +1505,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _connected = false;
       _connectionStartedAt = null;
       _connectionTime = '00:00:00';
-      _download = '0 KB/s';
-      _upload = '0 KB/s';
+      _download = '0 B';
+      _upload = '0 B';
       _ping = '-- ms';
       _pingRunning = false;
     });
@@ -1575,6 +1588,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _config = latestConfig;
         _account = session;
+        _serverLocation = _locationFor(session, latestConfig);
         _connected = true;
         _connecting = false;
         _connectionStartedAt = DateTime.now();
@@ -1673,7 +1687,6 @@ class _HomeScreenState extends State<HomeScreen> {
           timeout: const Duration(seconds: 3),
         );
 
-        // getConnectionStats returns a non-null result.
         _pendingUploadTotal =
             _totalBytes(stats.uploadTotal);
         _pendingDownloadTotal =
@@ -1863,19 +1876,19 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            const Row(
+            Row(
               children: [
-                Text(
+                const Text(
                   '🇿🇦',
                   style: TextStyle(fontSize: 25),
                 ),
-                SizedBox(width: 9),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'PRIME SERVER',
+                    _serverLocation,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
                       fontSize: 15,
@@ -1949,7 +1962,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'LIVE SPEED',
+                'LIVE USAGE',
                 style: TextStyle(
                   color: muted,
                   fontSize: 15,
@@ -1969,7 +1982,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: _speedItem(
                     icon: Icons.arrow_downward_rounded,
                     label: 'DOWNLOAD',
-                    value: _connected ? _download : '0 KB/s',
+                    value: _connected ? _download : '0 B',
                     color: cyan,
                   ),
                 ),
@@ -1982,7 +1995,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: _speedItem(
                     icon: Icons.arrow_upward_rounded,
                     label: 'UPLOAD',
-                    value: _connected ? _upload : '0 KB/s',
+                    value: _connected ? _upload : '0 B',
                     color: green,
                   ),
                 ),
