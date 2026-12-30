@@ -69,6 +69,21 @@ class _UsageScreenState extends State<UsageScreen> {
     return null;
   }
 
+  bool _asBool(dynamic value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+
+    return const {
+      'true',
+      '1',
+      'yes',
+      'enabled',
+      'active',
+    }.contains(
+      value?.toString().trim().toLowerCase() ?? '',
+    );
+  }
+
   String? _findToken(dynamic value) {
     if (value is! Map) return null;
 
@@ -91,6 +106,7 @@ class _UsageScreenState extends State<UsageScreen> {
       'client',
       'session',
       'result',
+      'activation',
     ]) {
       final token = _findToken(value[key]);
 
@@ -121,7 +137,7 @@ class _UsageScreenState extends State<UsageScreen> {
       try {
         final token = _findToken(jsonDecode(saved));
 
-        if (token != null) {
+        if (token != null && token.isNotEmpty) {
           await prefs.setString(
             'primenet_session_token',
             token,
@@ -192,14 +208,16 @@ class _UsageScreenState extends State<UsageScreen> {
   ) async {
     final client = HttpClient()
       ..connectionTimeout =
-          const Duration(seconds: 20);
+          const Duration(seconds: 8)
+      ..idleTimeout =
+          const Duration(seconds: 10);
 
     try {
       final request = await client
           .getUrl(
             Uri.parse('$baseUrl/api/client/session'),
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 10));
 
       request.headers
         ..set(
@@ -211,29 +229,50 @@ class _UsageScreenState extends State<UsageScreen> {
           'Bearer $token',
         )
         ..set('X-Device-Id', deviceId)
+        ..set('X-Device-Name', 'Android device')
         ..set('X-Device-Platform', 'Android');
 
       final response = await request
           .close()
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 10));
 
       final body = await utf8.decoder
           .bind(response)
           .join()
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 401 ||
+          response.statusCode == 403) {
+        String message =
+            'Your PrimeNet session was rejected.';
+
+        try {
+          final decoded = jsonDecode(body);
+
+          if (decoded is Map) {
+            message = (
+              decoded['message'] ??
+              decoded['error'] ??
+              message
+            ).toString();
+          }
+        } catch (_) {}
+
+        throw _UsageSessionRejected(message);
+      }
 
       dynamic decoded;
 
       try {
         decoded = jsonDecode(body);
       } catch (_) {
-        throw Exception(
+        throw HttpException(
           'Invalid response from PrimeNet server.',
         );
       }
 
       if (decoded is! Map) {
-        throw Exception(
+        throw HttpException(
           'Invalid response from PrimeNet server.',
         );
       }
@@ -249,12 +288,18 @@ class _UsageScreenState extends State<UsageScreen> {
             result['error']?.toString() ??
             'Request failed (HTTP ${response.statusCode}).';
 
-        throw HttpException(
-          '$message [HTTP ${response.statusCode}]',
-        );
+        throw HttpException(message);
       }
 
       return result;
+    } on TimeoutException {
+      throw TimeoutException(
+        'PrimeNet server did not respond in time.',
+      );
+    } on SocketException {
+      throw const SocketException(
+        'Could not reach the PrimeNet server. Check your internet connection.',
+      );
     } finally {
       client.close(force: true);
     }
@@ -263,61 +308,109 @@ class _UsageScreenState extends State<UsageScreen> {
   Map<String, dynamic>? _extractProfile(
     Map<String, dynamic> result,
   ) {
-    final profile = _asMap(result['profile']);
+    Map<String, dynamic>? profile;
 
-    if (profile != null) return profile;
+    final direct = _asMap(result['profile']);
+
+    if (direct != null) {
+      profile = direct;
+    }
 
     final data = _asMap(result['data']);
 
-    if (data != null) {
-      final nested = _asMap(data['profile']);
+    if (profile == null && data != null) {
+      profile = _asMap(data['profile']);
 
-      if (nested != null) return nested;
-
-      if (data.containsKey('traffic_used_bytes') ||
-          data.containsKey('quota_bytes')) {
-        return data;
+      if (profile == null &&
+          (data.containsKey('traffic_used_bytes') ||
+              data.containsKey('quota_bytes'))) {
+        profile = data;
       }
     }
 
-    for (final key in [
-      'account',
-      'user',
-      'client',
-    ]) {
-      final nested = _asMap(result[key]);
+    if (profile == null) {
+      for (final key in [
+        'account',
+        'user',
+        'client',
+      ]) {
+        final nested = _asMap(result[key]);
 
-      if (nested != null) return nested;
+        if (nested != null) {
+          profile = nested;
+          break;
+        }
+      }
     }
 
-    if (result.containsKey('traffic_used_bytes') ||
-        result.containsKey('quota_bytes')) {
-      return result;
+    profile ??= (
+      result.containsKey('traffic_used_bytes') ||
+              result.containsKey('quota_bytes')
+          ? result
+          : null
+    );
+
+    if (profile == null) return null;
+
+    // Preserve usage values returned outside the profile object.
+    final merged = Map<String, dynamic>.from(profile);
+
+    final sources = <Map<String, dynamic>>[
+      result,
+      if (data != null) data,
+      if (data != null && data['usage'] is Map)
+        Map<String, dynamic>.from(data['usage'] as Map),
+      if (result['usage'] is Map)
+        Map<String, dynamic>.from(result['usage'] as Map),
+    ];
+
+    for (final source in sources) {
+      for (final key in [
+        'traffic_used_bytes',
+        'used_bytes',
+        'upload_download_bytes',
+        'total_used',
+        'traffic_used',
+        'used',
+        'quota_bytes',
+        'traffic_limit_bytes',
+        'limit_bytes',
+        'total_quota',
+        'traffic_limit',
+        'unlimited',
+        'expires',
+        'expiry',
+        'expiry_date',
+        'expire_at',
+        'expires_at',
+        'status',
+        'can_connect',
+      ]) {
+        if (!merged.containsKey(key) ||
+            merged[key] == null) {
+          if (source.containsKey(key)) {
+            merged[key] = source[key];
+          }
+        }
+      }
     }
 
-    return null;
+    return merged;
   }
 
   bool _blocked(Map<String, dynamic> profile) {
     final status = profile['status']
-        ?.toString()
-        .trim()
-        .toLowerCase();
+            ?.toString()
+            .trim()
+            .toLowerCase() ??
+        '';
 
-    if (profile['can_connect'] == false) {
+    if (profile.containsKey('can_connect') &&
+        !_asBool(profile['can_connect'])) {
       return true;
     }
 
-    return const [
-      'inactive',
-      'disabled',
-      'revoked',
-      'expired',
-      'quota_reached',
-      'killed',
-      'blocked',
-      'not_found',
-    ].contains(status);
+    return status != 'active' && status != 'enabled';
   }
 
   Future<void> refreshUsage({
@@ -373,7 +466,7 @@ class _UsageScreenState extends State<UsageScreen> {
         setState(() {
           account = profile;
           errorMessage =
-              'This account is inactive, expired, or has reached its data limit.';
+              'This account is inactive, suspended, revoked, expired, or has reached its data limit.';
           loading = false;
         });
 
@@ -393,6 +486,28 @@ class _UsageScreenState extends State<UsageScreen> {
         errorMessage = null;
         loading = false;
       });
+    } on _UsageSessionRejected catch (error) {
+      final prefs =
+          await SharedPreferences.getInstance();
+
+      await _clearCache(prefs);
+
+      await prefs.remove('primenet_session_token');
+      await prefs.remove('primenet_token');
+
+      await prefs.setBool(
+        'primenet_trial_activated',
+        false,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        account = null;
+        errorMessage =
+            '${error.message} Activate your account again.';
+        loading = false;
+      });
     } catch (error) {
       if (!mounted) return;
 
@@ -400,41 +515,10 @@ class _UsageScreenState extends State<UsageScreen> {
           .toString()
           .replaceFirst('Exception: ', '');
 
-      final invalid =
-          message.contains('HTTP 401') ||
-          message.contains('HTTP 403');
-
-      if (invalid) {
-        final prefs =
-            await SharedPreferences.getInstance();
-
-        await _clearCache(prefs);
-
-        await prefs.remove(
-          'primenet_session_token',
-        );
-
-        await prefs.remove('primenet_token');
-
-        await prefs.setBool(
-          'primenet_trial_activated',
-          false,
-        );
-
-        if (!mounted) return;
-
-        setState(() {
-          account = null;
-          errorMessage =
-              'Your PrimeNet session is invalid or expired. Activate your account again.';
-          loading = false;
-        });
-      } else {
-        setState(() {
-          errorMessage = message;
-          loading = false;
-        });
-      }
+      setState(() {
+        errorMessage = message;
+        loading = false;
+      });
     } finally {
       _refreshing = false;
     }
@@ -442,7 +526,8 @@ class _UsageScreenState extends State<UsageScreen> {
 
   int _bytes(dynamic value) {
     if (value is num) {
-      return value.toDouble().round();
+      if (!value.isFinite || value < 0) return 0;
+      return value.round();
     }
 
     if (value == null) return 0;
@@ -458,11 +543,19 @@ class _UsageScreenState extends State<UsageScreen> {
     ).firstMatch(raw);
 
     if (match == null) {
-      return int.tryParse(raw) ?? 0;
+      final parsed = double.tryParse(raw);
+      if (parsed == null ||
+          !parsed.isFinite ||
+          parsed < 0) {
+        return 0;
+      }
+      return parsed.round();
     }
 
     final amount =
         double.tryParse(match.group(1)!) ?? 0;
+
+    if (!amount.isFinite || amount < 0) return 0;
 
     const factors = <String, double>{
       'B': 1,
@@ -478,6 +571,7 @@ class _UsageScreenState extends State<UsageScreen> {
   }
 
   String _formatBytes(int bytes) {
+    if (bytes < 0) bytes = 0;
     if (bytes < 1024) return '$bytes B';
 
     const units = [
@@ -485,6 +579,7 @@ class _UsageScreenState extends State<UsageScreen> {
       'MB',
       'GB',
       'TB',
+      'PB',
     ];
 
     double amount = bytes.toDouble();
@@ -615,14 +710,18 @@ class _UsageScreenState extends State<UsageScreen> {
 
     setState(() => activating = true);
 
-    final client = HttpClient();
+    final client = HttpClient()
+      ..connectionTimeout =
+          const Duration(seconds: 10);
 
     try {
-      final request = await client.postUrl(
-        Uri.parse(
-          '$baseUrl/api/client/trial/activate',
-        ),
-      );
+      final request = await client
+          .postUrl(
+            Uri.parse(
+              '$baseUrl/api/client/trial/activate',
+            ),
+          )
+          .timeout(const Duration(seconds: 12));
 
       request.headers
         ..contentType = ContentType.json
@@ -631,6 +730,7 @@ class _UsageScreenState extends State<UsageScreen> {
           'application/json',
         )
         ..set('X-Device-Id', id)
+        ..set('X-Device-Name', 'Android device')
         ..set('X-Device-Platform', 'Android');
 
       request.write(
@@ -640,20 +740,35 @@ class _UsageScreenState extends State<UsageScreen> {
         }),
       );
 
-      final response = await request.close();
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 15));
 
-      final body =
-          await utf8.decoder.bind(response).join();
+      final body = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(const Duration(seconds: 10));
 
-      final decoded = jsonDecode(body);
+      dynamic decoded;
+
+      try {
+        decoded = jsonDecode(body);
+      } catch (_) {
+        throw Exception(
+          'Invalid activation response from PrimeNet server.',
+        );
+      }
 
       if (decoded is! Map ||
           response.statusCode < 200 ||
-          response.statusCode >= 300) {
+          response.statusCode >= 300 ||
+          decoded['success'] == false) {
         final message = decoded is Map
-            ? (decoded['message'] ??
+            ? (
+                decoded['message'] ??
                 decoded['error'] ??
-                'Activation failed.')
+                'Activation failed.'
+              )
             : 'Activation failed.';
 
         throw Exception(message.toString());
@@ -692,12 +807,24 @@ class _UsageScreenState extends State<UsageScreen> {
 
       await _clearCache(prefs);
 
+      if (!mounted) return;
+
+      setState(() {
+        account = null;
+        errorMessage = null;
+      });
+
       _message(
         result['message']?.toString() ??
             'Account activated.',
       );
 
       await refreshUsage(showLoader: false);
+    } on TimeoutException {
+      _message(
+        'Activation request timed out. Try again.',
+        error: true,
+      );
     } catch (e) {
       _message(
         e.toString().replaceFirst(
@@ -949,8 +1076,9 @@ class _UsageScreenState extends State<UsageScreen> {
       'expires_at',
     ]);
 
-    final unlimited =
-        _value(['unlimited']) == true;
+    final unlimited = _asBool(
+      _value(['unlimited']),
+    );
 
     final status = _value([
           'status',
@@ -1223,4 +1351,13 @@ class _UsageScreenState extends State<UsageScreen> {
       ),
     );
   }
+}
+
+class _UsageSessionRejected implements Exception {
+  final String message;
+
+  const _UsageSessionRejected(this.message);
+
+  @override
+  String toString() => message;
 }
