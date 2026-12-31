@@ -40,11 +40,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'github-releases.githubusercontent.com',
   };
 
+  static const List<String> _languages = [
+    'English (US)',
+    'English (UK)',
+    'isiZulu',
+    'isiXhosa',
+    'Afrikaans',
+    'Sepedi',
+    'Setswana',
+    'Sesotho',
+    'itsonga',
+    'siSwati',
+    'Tshivenda',
+    'isiNdebele',
+  ];
+
   String installedVersion = '1.0.0';
   String installedBuildNumber = '0';
   String _deviceId = 'Loading...';
   String _theme = 'System';
-  String _language = 'English';
+  String _language = 'English (US)';
   String _dns = 'Automatic';
 
   bool _checkingUpdates = false;
@@ -92,7 +107,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _theme = prefs.getString('primenet_theme') ?? 'System';
-      _language = prefs.getString('primenet_language') ?? 'English';
+
+      final savedLanguage =
+          prefs.getString('primenet_language') ?? 'English (US)';
+
+      _language = _languages.contains(savedLanguage)
+          ? savedLanguage
+          : 'English (US)';
+
       _dns = prefs.getString('primenet_dns') ?? 'Automatic';
     });
   }
@@ -165,13 +187,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _copyDeviceId() async {
     if (_deviceId == 'Loading...' ||
-        _deviceId == 'Unable to load Device ID') {
-      _message('Device ID is not ready yet.');
+        _deviceId == 'Unable to load Device ID' ||
+        _deviceId.isEmpty) {
       return;
     }
 
     await Clipboard.setData(ClipboardData(text: _deviceId));
-    _message('Device ID copied successfully.');
   }
 
   Future<void> _contactOwner() async {
@@ -189,15 +210,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {
       if (mounted) _message('Could not open WhatsApp.');
     }
-  }
-
-  Future<void> _shareVpn() async {
-    const message =
-        'Connect to PrimeNet VPN. Open PrimeNet VPN on your device '
-        'and activate your account using your trial code.';
-
-    await Clipboard.setData(const ClipboardData(text: message));
-    _message('PrimeNet VPN sharing information copied.');
   }
 
   Future<Map<String, dynamic>> _sendTrialCode(String code) async {
@@ -240,6 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final decoded = jsonDecode(body);
+
         if (decoded is Map) {
           data = Map<String, dynamic>.from(
             decoded.map(
@@ -370,8 +383,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         final code =
                             controller.text.trim().toUpperCase();
 
-                        if (code.isEmpty ||
-                            !code.startsWith('PRIME-')) {
+                        if (code.isEmpty || !code.startsWith('PRIME-')) {
                           updateDialog(() {
                             errorMessage = code.isEmpty
                                 ? 'Please enter your trial code.'
@@ -394,10 +406,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             'primenet_trial_code',
                             code,
                           );
+
                           await prefs.setString(
                             'primenet_trial_activation',
                             jsonEncode(result),
                           );
+
                           await prefs.setBool(
                             'primenet_trial_activated',
                             true,
@@ -492,11 +506,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (!_versionLoaded) {
       await _loadInstalledVersion();
+
       if (!_versionLoaded) {
         if (!mounted) return;
+
         setState(() {
           _updateError = 'Could not read the installed app version.';
         });
+
         _refreshUpdateSheet();
         return;
       }
@@ -597,6 +614,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       final apkAssets = assets.where((item) {
         if (item is! Map) return false;
+
         return (item['name'] ?? '')
             .toString()
             .toLowerCase()
@@ -616,6 +634,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         if (aUniversal && !bUniversal) return -1;
         if (!aUniversal && bUniversal) return 1;
+
         return 0;
       });
 
@@ -816,6 +835,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (total > 0 && received != total) {
         await apkFile.delete();
         apkFile = null;
+
         throw Exception(
           'The APK download was incomplete. Please try again.',
         );
@@ -1141,26 +1161,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
             fontWeight: FontWeight.bold,
           ),
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: choices.map((choice) {
-            return RadioListTile<String>(
-              value: choice,
-              groupValue: current,
-              activeColor: cyan,
-              title: Text(
-                choice,
-                style: const TextStyle(color: Colors.white),
-              ),
-              onChanged: (value) async {
-                if (value == null) return;
-                await _savePreference(preferenceKey, value);
-                if (!mounted) return;
-                onSelected(value);
-                Navigator.pop(dialogContext);
-              },
-            );
-          }).toList(),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: choices.map((choice) {
+              return RadioListTile<String>(
+                value: choice,
+                groupValue: current,
+                activeColor: cyan,
+                title: Text(
+                  choice,
+                  style: const TextStyle(color: Colors.white),
+                ),
+                onChanged: (value) async {
+                  if (value == null) return;
+
+                  await _savePreference(preferenceKey, value);
+
+                  if (!mounted) return;
+
+                  onSelected(value);
+                  Navigator.pop(dialogContext);
+                },
+              );
+            }).toList(),
+          ),
         ),
       ),
     );
@@ -1182,7 +1208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _showChoiceDialog(
       title: 'Language',
       current: _language,
-      choices: const ['English'],
+      choices: _languages,
       preferenceKey: 'primenet_language',
       onSelected: (value) {
         setState(() => _language = value);
@@ -1210,7 +1236,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _showSpeedTest() {
+  void showSpeedTest() {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => const _PrimeNetSpeedTestPage(),
@@ -1536,13 +1562,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         subtitle: 'Check for new app versions',
                         iconColor: gold,
                         onTap: _showUpdatePage,
-                        separated: true,
-                      ),
-                      _settingRow(
-                        icon: Icons.wifi_rounded,
-                        title: 'Share VPN',
-                        subtitle: 'Wi-Fi Direct or phone hotspot',
-                        onTap: _shareVpn,
                       ),
                     ],
                   ),
@@ -1559,7 +1578,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icons.speed_rounded,
                   title: 'Speed test',
                   subtitle: 'Measure your internet speed in Mbps',
-                  onTap: _showSpeedTest,
+                  onTap: showSpeedTest,
                 ),
                 _section('Account Activation'),
                 _activationCard(),
@@ -1895,7 +1914,8 @@ class _PrimeNetSpeedTestPageState
                           child: CircularProgressIndicator(
                             value: _testing ? _progress : 0,
                             strokeWidth: 7,
-                            backgroundColor: blue.withValues(alpha: 0.18),
+                            backgroundColor:
+                                blue.withValues(alpha: 0.18),
                             valueColor:
                                 const AlwaysStoppedAnimation<Color>(cyan),
                             strokeCap: StrokeCap.round,
