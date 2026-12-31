@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -85,8 +86,9 @@ class _HomeScreenState extends State<HomeScreen> {
       (_) => _updateConnectionClock(),
     );
 
+    // Check account status frequently so panel revocations are detected sooner.
     _refreshTimer = Timer.periodic(
-      const Duration(seconds: 60),
+      const Duration(seconds: 4),
       (_) => _refreshSession(silent: true),
     );
   }
