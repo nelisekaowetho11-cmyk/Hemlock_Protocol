@@ -68,6 +68,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   DateTime? _connectionStartedAt;
 
+  Map<String, dynamic> _stringMap(Map<dynamic, dynamic> source) {
+    return source.map(
+      (key, value) => MapEntry(key.toString(), value),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -188,9 +194,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
 
-      final normalized = _normalizeSession(
-        Map<String, dynamic>.from(decoded),
-      );
+      final normalized = _normalizeSession(_stringMap(decoded));
 
       if (normalized == null) return;
 
@@ -219,10 +223,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _account = normalized;
-        _config = Map<String, dynamic>.from(config);
+        _config = _stringMap(config);
         _customMessage = message;
         _hasUnreadMessage = message.isNotEmpty && !read;
-        _serverLocation = _locationFor(normalized, config);
+        _serverLocation = _locationFor(normalized, _stringMap(config));
       });
     } catch (_) {
       await prefs.remove(_cachedSessionKey);
@@ -413,7 +417,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
     }
 
-    return '${(bytes / (1024 * 1024 * 1024 * 1024).toStringAsFixed(2))} TB';
+    return '${(bytes / (1024 * 1024 * 1024 * 1024)).toStringAsFixed(2)} TB';
   }
 
   void _scheduleUsageReport() {
@@ -559,9 +563,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   final profile = _account['profile'];
 
                   if (profile is Map) {
-                    final updatedProfile =
-                        Map<String, dynamic>.from(profile);
-
+                    final updatedProfile = _stringMap(profile);
                     updatedProfile['traffic_used_bytes'] = used;
 
                     setState(() {
@@ -862,7 +864,7 @@ class _HomeScreenState extends State<HomeScreen> {
           );
         }
 
-        data = Map<String, dynamic>.from(decoded);
+        data = _stringMap(decoded);
       } catch (_) {
         throw HttpException(
           'Panel returned an invalid response '
@@ -923,7 +925,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final direct = server['outbound'];
 
     if (direct is Map) {
-      final item = Map<String, dynamic>.from(direct);
+      final item = _stringMap(direct);
       final type =
           (item['type'] ?? '').toString().toLowerCase();
 
@@ -947,7 +949,7 @@ class _HomeScreenState extends State<HomeScreen> {
             (item['type'] ?? '').toString().toLowerCase();
 
         if (_supportedType(type)) {
-          return Map<String, dynamic>.from(item);
+          return _stringMap(item);
         }
       }
     }
@@ -956,7 +958,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (server['type'] ?? '').toString().toLowerCase();
 
     if (_supportedType(type)) {
-      return Map<String, dynamic>.from(server);
+      return server;
     }
 
     final oldConfig = data['config'];
@@ -966,7 +968,7 @@ class _HomeScreenState extends State<HomeScreen> {
           (oldConfig['type'] ?? '').toString().toLowerCase();
 
       if (_supportedType(oldType)) {
-        return Map<String, dynamic>.from(oldConfig);
+        return _stringMap(oldConfig);
       }
     }
 
@@ -1022,7 +1024,7 @@ class _HomeScreenState extends State<HomeScreen> {
       };
     }
 
-    final profile = Map<String, dynamic>.from(rawProfile);
+    final profile = _stringMap(rawProfile);
 
     final status =
         (profile['status'] ?? data['status'] ?? '')
@@ -1042,14 +1044,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final first = rawServers.first;
 
       if (first is Map) {
-        server = Map<String, dynamic>.from(first);
+        server = _stringMap(first);
       }
     }
 
     if (server == null && data['config'] is Map) {
-      server = Map<String, dynamic>.from(
-        data['config'] as Map,
-      );
+      server = _stringMap(data['config'] as Map);
     }
 
     if (server == null && data['outbounds'] is List) {
@@ -1058,11 +1058,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (server == null) return null;
 
+    final rawConfig = data['config'];
+
     final fullConfigCandidate = data['singbox_config'] ??
         data['full_config'] ??
-        (data['config'] is Map &&
-                (data['config'] as Map).containsKey('inbounds')
-            ? data['config']
+        (rawConfig is Map && rawConfig.containsKey('inbounds')
+            ? rawConfig
             : null);
 
     Map<String, dynamic>? fullConfig;
@@ -1070,8 +1071,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (fullConfigCandidate is Map &&
         fullConfigCandidate['inbounds'] is List &&
         fullConfigCandidate['outbounds'] is List) {
-      fullConfig =
-          Map<String, dynamic>.from(fullConfigCandidate);
+      fullConfig = _stringMap(fullConfigCandidate);
     }
 
     final outbound = _findVpnOutbound(server, data);
@@ -1082,18 +1082,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final rawOutbounds = server['outbounds'] ??
         data['outbounds'] ??
-        (data['config'] is Map
-            ? (data['config'] as Map)['outbounds']
-            : null);
+        (rawConfig is Map ? rawConfig['outbounds'] : null);
 
     final suppliedOutbounds = <Map<String, dynamic>>[];
 
     if (rawOutbounds is List) {
       for (final item in rawOutbounds) {
         if (item is Map) {
-          suppliedOutbounds.add(
-            Map<String, dynamic>.from(item),
-          );
+          suppliedOutbounds.add(_stringMap(item));
         }
       }
     }
@@ -1176,9 +1172,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _applySession(
     Map<String, dynamic> normalized,
   ) async {
-    final config = Map<String, dynamic>.from(
-      normalized['config'] as Map,
-    );
+    final rawConfig = normalized['config'];
+
+    if (rawConfig is! Map) {
+      throw Exception('The panel returned an invalid VPN configuration.');
+    }
+
+    final config = _stringMap(rawConfig);
 
     final prefs = await SharedPreferences.getInstance();
 
@@ -1350,8 +1350,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final mainOutbound =
-        Map<String, dynamic>.from(main);
+    final mainOutbound = _stringMap(main);
 
     final mainType =
         (mainOutbound['type'] ?? '').toString().toLowerCase();
@@ -1447,7 +1446,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
         if (item is! Map) continue;
 
-        final outbound = Map<String, dynamic>.from(item);
+        final outbound = _stringMap(item);
 
         final type =
             (outbound['type'] ?? '').toString().toLowerCase();
@@ -1544,9 +1543,13 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
 
-      final latestConfig = Map<String, dynamic>.from(
-        session['config'] as Map,
-      );
+      final rawLatestConfig = session['config'];
+
+      if (rawLatestConfig is! Map) {
+        throw Exception('The panel VPN configuration is invalid.');
+      }
+
+      final latestConfig = _stringMap(rawLatestConfig);
 
       _usageSessionId = _newUsageSessionId();
       _pendingUploadTotal = 0;
@@ -1570,10 +1573,13 @@ class _HomeScreenState extends State<HomeScreen> {
         final outbounds =
             _preparePanelOutbounds(latestConfig);
 
-        final mainOutbound =
-            Map<String, dynamic>.from(
-          latestConfig['outbound'] as Map,
-        );
+        final rawMainOutbound = latestConfig['outbound'];
+
+        if (rawMainOutbound is! Map) {
+          throw Exception('The panel VPN outbound is invalid.');
+        }
+
+        final mainOutbound = _stringMap(rawMainOutbound);
 
         final mainTag =
             (mainOutbound['tag'] ?? 'primenet').toString();
