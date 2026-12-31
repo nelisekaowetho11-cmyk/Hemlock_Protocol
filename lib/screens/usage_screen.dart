@@ -588,41 +588,6 @@ class _UsageScreenState extends State<UsageScreen> {
     });
   }
 
-  String _expiry(dynamic value, {bool time = false}) {
-    if (value == null || value.toString().trim().isEmpty) {
-      return 'Not set';
-    }
-
-    DateTime? date;
-
-    if (value is num) {
-      final n = value.toInt();
-
-      date = DateTime.fromMillisecondsSinceEpoch(
-        n > 9999999999 ? n : n * 1000,
-        isUtc: true,
-      );
-    } else {
-      date = DateTime.tryParse(value.toString());
-    }
-
-    if (date == null) return 'Not set';
-
-    final local = date.toLocal();
-
-    if (time) {
-      return '${local.hour.toString().padLeft(2, '0')}:'
-          '${local.minute.toString().padLeft(2, '0')}';
-    }
-
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-
-    return '${local.day} ${months[local.month - 1]} ${local.year}';
-  }
-
   void _message(String message, {bool error = false}) {
     if (!mounted) return;
 
