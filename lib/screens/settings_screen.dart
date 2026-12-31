@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -618,11 +619,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final candidateUrl =
           (selected['browser_download_url'] ?? '').toString();
 
-      final uri = Uri.tryParse(candidateUrl);
+      final Uri? parsedDownloadUri = Uri.tryParse(candidateUrl);
 
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host != 'github.com') {
+      if (parsedDownloadUri == null ||
+          parsedDownloadUri.scheme != 'https' ||
+          parsedDownloadUri.host != 'github.com') {
         throw Exception('The update download link is invalid.');
       }
 
@@ -681,14 +682,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    Uri? uri = Uri.tryParse(url);
+    final Uri? parsedUri = Uri.tryParse(url);
 
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host != 'github.com') {
+    if (parsedUri == null ||
+        parsedUri.scheme != 'https' ||
+        parsedUri.host != 'github.com') {
       _message('The APK download link is invalid.');
       return;
     }
+
+    // A non-null URI is maintained for every redirect.
+    Uri currentUri = parsedUri;
 
     setState(() {
       _downloading = true;
@@ -710,7 +714,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       for (int redirectCount = 0; redirectCount <= 5; redirectCount++) {
         final request = await client
-            .getUrl(uri)
+            .getUrl(currentUri)
             .timeout(const Duration(seconds: 40));
 
         request.followRedirects = false;
@@ -742,16 +746,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             throw Exception('Too many download redirects.');
           }
 
-          final nextUri = uri.resolve(location);
+          final Uri nextUri = currentUri.resolve(location);
 
           if (nextUri.scheme != 'https' ||
               !_allowedDownloadHosts.contains(nextUri.host)) {
             throw Exception('The download server is not trusted.');
           }
 
-          uri = nextUri;
-
           await response.drain<void>();
+          currentUri = nextUri;
           continue;
         }
 
@@ -781,15 +784,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await updateDirectory.create(recursive: true);
       }
 
-      apkFile = File(
+      final File targetFile = File(
         '${updateDirectory.path}/primenet-update.apk',
       );
 
-      if (await apkFile.exists()) {
-        await apkFile.delete();
+      apkFile = targetFile;
+
+      if (await targetFile.exists()) {
+        await targetFile.delete();
       }
 
-      final sink = apkFile.openWrite();
+      final sink = targetFile.openWrite();
       int received = 0;
 
       try {
@@ -817,12 +822,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await sink.close();
       }
 
-      if (received <= 0 || !await apkFile.exists()) {
+      if (received <= 0 || !await targetFile.exists()) {
         throw Exception('The downloaded APK is empty.');
       }
 
       if (total > 0 && received != total) {
-        await apkFile.delete();
+        await targetFile.delete();
         apkFile = null;
         throw Exception('The APK download was incomplete.');
       }
@@ -838,7 +843,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       final result = await _updater.invokeMethod<String>(
         'installApk',
-        {'path': apkFile.path},
+        {'path': targetFile.path},
       );
 
       if (!mounted) return;
