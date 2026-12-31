@@ -40,26 +40,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'github-releases.githubusercontent.com',
   };
 
-  static const List<String> _languages = [
-    'English (US)',
-    'English (UK)',
-    'isiZulu',
-    'isiXhosa',
-    'Afrikaans',
-    'Sepedi',
-    'Setswana',
-    'Sesotho',
-    'itsonga',
-    'siSwati',
-    'Tshivenda',
-    'isiNdebele',
-  ];
-
   String installedVersion = '1.0.0';
   String installedBuildNumber = '0';
   String _deviceId = 'Loading...';
   String _theme = 'System';
-  String _language = 'English (US)';
   String _dns = 'Automatic';
 
   bool _checkingUpdates = false;
@@ -107,14 +91,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _theme = prefs.getString('primenet_theme') ?? 'System';
-
-      final savedLanguage =
-          prefs.getString('primenet_language') ?? 'English (US)';
-
-      _language = _languages.contains(savedLanguage)
-          ? savedLanguage
-          : 'English (US)';
-
       _dns = prefs.getString('primenet_dns') ?? 'Automatic';
     });
   }
@@ -697,42 +673,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return '${mb.toStringAsFixed(2)} MB';
   }
 
-  Uri _validateDownloadRedirects(
-    Uri originalUri,
-    HttpClientResponse response,
-  ) {
-    Uri currentUri = originalUri;
-
-    for (final redirect in response.redirects) {
-      final nextUri = currentUri.resolveUri(redirect.location);
-
-      if (nextUri.scheme != 'https' ||
-          !_allowedDownloadHosts.contains(nextUri.host)) {
-        throw Exception('The download server is not trusted.');
-      }
-
-      currentUri = nextUri;
-    }
-
-    if (currentUri.scheme != 'https' ||
-        !_allowedDownloadHosts.contains(currentUri.host)) {
-      throw Exception('The download server is not trusted.');
-    }
-
-    return currentUri;
-  }
-
   Future<void> _downloadUpdate() async {
     final url = _downloadUrl;
 
-    if (url == null || url.isEmpty) {
+    if (url == null || url.isEmpty || _downloading) {
       _message('Check for updates first.');
       return;
     }
 
-    if (_downloading) return;
-
-    final uri = Uri.tryParse(url);
+    Uri? uri = Uri.tryParse(url);
 
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -757,23 +706,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
     File? apkFile;
 
     try {
-      final request = await client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 40));
+      HttpClientResponse? response;
 
-      request.followRedirects = true;
-      request.maxRedirects = 5;
-      request.headers.set(HttpHeaders.userAgentHeader, 'PrimeNet-VPN');
+      for (int redirectCount = 0; redirectCount <= 5; redirectCount++) {
+        final request = await client
+            .getUrl(uri)
+            .timeout(const Duration(seconds: 40));
 
-      final response = await request
-          .close()
-          .timeout(const Duration(seconds: 60));
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          'PrimeNet-VPN',
+        );
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/octet-stream',
+        );
 
-      _validateDownloadRedirects(uri, response);
+        response = await request
+            .close()
+            .timeout(const Duration(seconds: 60));
 
-      if (response.statusCode != 200) {
+        final status = response.statusCode;
+
+        if (status >= 300 && status < 400) {
+          final location = response.headers.value(
+            HttpHeaders.locationHeader,
+          );
+
+          if (location == null || location.isEmpty) {
+            throw Exception('The download redirect is invalid.');
+          }
+
+          if (redirectCount == 5) {
+            throw Exception('Too many download redirects.');
+          }
+
+          final nextUri = uri.resolve(location);
+
+          if (nextUri.scheme != 'https' ||
+              !_allowedDownloadHosts.contains(nextUri.host)) {
+            throw Exception('The download server is not trusted.');
+          }
+
+          uri = nextUri;
+
+          await response.drain<void>();
+          continue;
+        }
+
+        break;
+      }
+
+      if (response == null || response.statusCode != 200) {
         throw Exception(
-          'APK download failed. HTTP ${response.statusCode}.',
+          'APK download failed. HTTP ${response?.statusCode ?? 0}.',
         );
       }
 
@@ -786,8 +773,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
 
       final appDirectory = await getApplicationSupportDirectory();
-      final updateDirectory =
-          Directory('${appDirectory.path}/updates');
+      final updateDirectory = Directory(
+        '${appDirectory.path}/updates',
+      );
 
       if (!await updateDirectory.exists()) {
         await updateDirectory.create(recursive: true);
@@ -806,16 +794,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         await for (final chunk in response) {
-          sink.add(chunk);
           received += chunk.length;
+          sink.add(chunk);
 
           if (mounted) {
             setState(() {
               _downloadedBytes = received;
 
               if (total > 0) {
-                _downloadProgress =
-                    (received / total).clamp(0.0, 1.0).toDouble();
+                _downloadProgress = (received / total)
+                    .clamp(0.0, 1.0)
+                    .toDouble();
               }
             });
           }
@@ -835,10 +824,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (total > 0 && received != total) {
         await apkFile.delete();
         apkFile = null;
-
-        throw Exception(
-          'The APK download was incomplete. Please try again.',
-        );
+        throw Exception('The APK download was incomplete.');
       }
 
       if (mounted) {
@@ -1204,18 +1190,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _showLanguageDialog() {
-    _showChoiceDialog(
-      title: 'Language',
-      current: _language,
-      choices: _languages,
-      preferenceKey: 'primenet_language',
-      onSelected: (value) {
-        setState(() => _language = value);
-      },
-    );
-  }
-
   void _showDnsDialog() {
     _showChoiceDialog(
       title: 'DNS',
@@ -1535,13 +1509,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                   ),
-                ),
-                _section('Language'),
-                _singleSetting(
-                  icon: Icons.language_rounded,
-                  title: 'Language',
-                  subtitle: _language,
-                  onTap: _showLanguageDialog,
                 ),
                 _section('Connection'),
                 _panel(
