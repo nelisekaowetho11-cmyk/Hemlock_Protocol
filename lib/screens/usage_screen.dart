@@ -172,6 +172,9 @@ class _UsageScreenState extends State<UsageScreen> {
 
       if (profile == null || !mounted) return;
 
+      // Do not overwrite a newer server response.
+      if (account != null) return;
+
       setState(() {
         account = profile;
         loading = false;
@@ -352,7 +355,6 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (profile == null) return null;
 
-    // Preserve usage values returned outside the profile object.
     final merged = Map<String, dynamic>.from(profile);
 
     final sources = <Map<String, dynamic>>[
@@ -960,8 +962,8 @@ class _UsageScreenState extends State<UsageScreen> {
     required bool hasAccount,
     required bool unlimited,
   }) {
-    final progress = quota > 0
-        ? (used / quota).clamp(0.0, 1.0)
+    final double progress = quota > 0
+        ? (used / quota).clamp(0.0, 1.0).toDouble()
         : 0.0;
 
     return SizedBox(
@@ -976,7 +978,7 @@ class _UsageScreenState extends State<UsageScreen> {
             child: CircularProgressIndicator(
               value: hasAccount && !unlimited
                   ? progress
-                  : 0,
+                  : 0.0,
               strokeWidth: 11,
               strokeCap: StrokeCap.round,
               backgroundColor:
