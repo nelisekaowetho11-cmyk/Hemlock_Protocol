@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -619,7 +618,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final candidateUrl =
           (selected['browser_download_url'] ?? '').toString();
 
-      final Uri? parsedDownloadUri = Uri.tryParse(candidateUrl);
+      final parsedDownloadUri = Uri.tryParse(candidateUrl);
 
       if (parsedDownloadUri == null ||
           parsedDownloadUri.scheme != 'https' ||
@@ -682,7 +681,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    final Uri? parsedUri = Uri.tryParse(url);
+    final parsedUri = Uri.tryParse(url);
 
     if (parsedUri == null ||
         parsedUri.scheme != 'https' ||
@@ -691,8 +690,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    // A non-null URI is maintained for every redirect.
-    Uri currentUri = parsedUri;
+    // Keep the redirect URI non-null throughout the download.
+    Uri currentUri = Uri(
+      scheme: parsedUri.scheme,
+      userInfo: parsedUri.userInfo,
+      host: parsedUri.host,
+      port: parsedUri.hasPort ? parsedUri.port : null,
+      path: parsedUri.path,
+      query: parsedUri.hasQuery ? parsedUri.query : null,
+      fragment: parsedUri.hasFragment ? parsedUri.fragment : null,
+    );
 
     setState(() {
       _downloading = true;
@@ -706,8 +713,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 30);
-
-    File? apkFile;
 
     try {
       HttpClientResponse? response;
@@ -784,11 +789,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await updateDirectory.create(recursive: true);
       }
 
-      final File targetFile = File(
+      final targetFile = File(
         '${updateDirectory.path}/primenet-update.apk',
       );
-
-      apkFile = targetFile;
 
       if (await targetFile.exists()) {
         await targetFile.delete();
@@ -828,7 +831,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (total > 0 && received != total) {
         await targetFile.delete();
-        apkFile = null;
         throw Exception('The APK download was incomplete.');
       }
 
