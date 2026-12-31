@@ -170,7 +170,7 @@ class _UsageScreenState extends State<UsageScreen> {
     await prefs.remove(_cacheDeviceKey);
   }
 
-  Future<Map<String, dynamic>> _getSession(
+  Future> _getSession(
     String deviceId,
     String token,
   ) async {
@@ -276,7 +276,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
     final merged = Map<String, dynamic>.from(profile);
 
-    final sources = <Map<String, dynamic>>[
+    final sources = >[
       result,
       if (data != null) data,
       if (data?['usage'] is Map)
@@ -790,7 +790,7 @@ class _UsageScreenState extends State<UsageScreen> {
             width: double.infinity,
             child: CustomPaint(
               painter: _UsageGraphPainter(
-                points: _graphPoints,
+                points: List<double>.from(_graphPoints),
                 lineColor: usageBlue,
               ),
             ),
@@ -1292,6 +1292,9 @@ class _UsageGraphPainter extends CustomPainter {
     if (points.isEmpty) return;
 
     final maxValue = math.max(1.0, points.reduce(math.max));
+    const topPadding = 12.0;
+    const bottomPadding = 8.0;
+    final usableHeight = math.max(1.0, size.height - topPadding - bottomPadding);
     final path = Path();
 
     for (int i = 0; i < points.length; i++) {
@@ -1299,8 +1302,8 @@ class _UsageGraphPainter extends CustomPainter {
           ? 0.0
           : size.width * i / (points.length - 1);
 
-      final normalized = points[i] / maxValue;
-      final y = size.height - 5 - normalized * size.height * .22;
+      final normalized = (points[i] / maxValue).clamp(0.0, 1.0);
+      final y = size.height - bottomPadding - (normalized * usableHeight);
 
       if (i == 0) {
         path.moveTo(x, y);
@@ -1330,8 +1333,16 @@ class _UsageGraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _UsageGraphPainter oldDelegate) {
-    return oldDelegate.points != points ||
-        oldDelegate.lineColor != lineColor;
+    if (oldDelegate.lineColor != lineColor ||
+        oldDelegate.points.length != points.length) {
+      return true;
+    }
+
+    for (int i = 0; i < points.length; i++) {
+      if (oldDelegate.points[i] != points[i]) return true;
+    }
+
+    return false;
   }
 }
 
