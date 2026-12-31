@@ -240,7 +240,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final decoded = jsonDecode(body);
-        if (decoded is Map<String, dynamic>) data = decoded;
+        if (decoded is Map) {
+          data = Map<String, dynamic>.from(
+            decoded.map(
+              (key, value) => MapEntry(key.toString(), value),
+            ),
+          );
+        }
       } catch (_) {
         throw Exception(
           'The panel returned an invalid response '
@@ -487,6 +493,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!_versionLoaded) {
       await _loadInstalledVersion();
       if (!_versionLoaded) {
+        if (!mounted) return;
         setState(() {
           _updateError = 'Could not read the installed app version.';
         });
@@ -494,6 +501,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return;
       }
     }
+
+    if (!mounted) return;
 
     setState(() {
       _checkingUpdates = true;
@@ -547,16 +556,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       final decoded = jsonDecode(body);
 
-      if (decoded is! Map<String, dynamic>) {
+      if (decoded is! Map) {
         throw Exception('The update information is invalid.');
       }
 
-      if (decoded['draft'] == true ||
-          decoded['prerelease'] == true) {
+      final release = Map<String, dynamic>.from(
+        decoded.map(
+          (key, value) => MapEntry(key.toString(), value),
+        ),
+      );
+
+      if (release['draft'] == true ||
+          release['prerelease'] == true) {
         throw Exception('No stable update is available yet.');
       }
 
-      final tag = (decoded['tag_name'] ?? '').toString();
+      final tag = (release['tag_name'] ?? '').toString();
 
       final versionMatch = RegExp(
         r'^v?(\d+\.\d+\.\d+)(?:-(\d+))?$',
@@ -574,14 +589,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         throw Exception('The release build number is invalid.');
       }
 
-      final assets = decoded['assets'];
+      final assets = release['assets'];
 
       if (assets is! List || assets.isEmpty) {
         throw Exception('The latest release has no APK attached.');
       }
 
       final apkAssets = assets.where((item) {
-        if (item is! Map<String, dynamic>) return false;
+        if (item is! Map) return false;
         return (item['name'] ?? '')
             .toString()
             .toLowerCase()
@@ -604,7 +619,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return 0;
       });
 
-      final selected = apkAssets.first as Map<String, dynamic>;
+      final selected = apkAssets.first as Map;
       final candidateUrl =
           (selected['browser_download_url'] ?? '').toString();
 
@@ -1459,7 +1474,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
-
                 _section('Account & Device'),
                 _singleSetting(
                   icon: Icons.phone_android_rounded,
@@ -1467,7 +1481,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: _deviceId,
                   onTap: _copyDeviceId,
                 ),
-
                 _section('Theme'),
                 _panel(
                   padding: const EdgeInsets.symmetric(
@@ -1497,7 +1510,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
-
                 _section('Language'),
                 _singleSetting(
                   icon: Icons.language_rounded,
@@ -1505,14 +1517,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: _language,
                   onTap: _showLanguageDialog,
                 ),
-
                 _section('Connection'),
                 _panel(
                   padding: EdgeInsets.zero,
                   child: Column(
                     children: [
                       _settingRow(
-                        icon: Icons.whatsapp,
+                        icon: Icons.chat_rounded,
                         title: 'Contact Owner',
                         subtitle: 'Get assistance through WhatsApp',
                         iconColor: gold,
@@ -1536,7 +1547,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
-
                 _section('Network'),
                 _singleSetting(
                   icon: Icons.language_rounded,
@@ -1544,7 +1554,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: _dns,
                   onTap: _showDnsDialog,
                 ),
-
                 _section('Tools'),
                 _singleSetting(
                   icon: Icons.speed_rounded,
@@ -1552,10 +1561,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: 'Measure your internet speed in Mbps',
                   onTap: _showSpeedTest,
                 ),
-
                 _section('Account Activation'),
                 _activationCard(),
-
                 _section('Your Device'),
                 _panel(
                   child: Column(
@@ -1627,7 +1634,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
-
                 const SizedBox(height: 28),
                 Column(
                   children: [
@@ -1681,9 +1687,6 @@ class _PrimeNetSpeedTestPageState
   static const Color cyan = Color(0xFF00C8FF);
   static const Color background = Color(0xFF050B35);
   static const Color muted = Color(0xFF8299D5);
-
-  static const String _downloadEndpoint =
-      'https://speed.cloudflare.com/__down?bytes=10000000';
 
   bool _testing = false;
   bool _finished = false;
@@ -1741,9 +1744,6 @@ class _PrimeNetSpeedTestPageState
 
       final stopwatch = Stopwatch()..start();
       int received = 0;
-      double bestSpeed = 0;
-      int lastBytes = 0;
-      int lastMicros = 0;
 
       if (mounted) {
         setState(() {
@@ -1757,24 +1757,6 @@ class _PrimeNetSpeedTestPageState
         }
 
         received += chunk.length;
-
-        final elapsedMicros = stopwatch.elapsedMicroseconds;
-
-        if (elapsedMicros > lastMicros) {
-          final intervalBytes = received - lastBytes;
-          final intervalSeconds =
-              (elapsedMicros - lastMicros) / 1000000;
-
-          if (intervalSeconds > 0 && intervalBytes > 0) {
-            final currentSpeed =
-                (intervalBytes * 8) / intervalSeconds / 1000000;
-
-            bestSpeed = currentSpeed;
-          }
-
-          lastBytes = received;
-          lastMicros = elapsedMicros;
-        }
 
         final elapsedSeconds =
             stopwatch.elapsedMicroseconds / 1000000;
