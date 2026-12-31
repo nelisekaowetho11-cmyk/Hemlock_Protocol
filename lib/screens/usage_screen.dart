@@ -21,11 +21,8 @@ class UsageScreen extends StatefulWidget {
 
 class _UsageScreenState extends State<UsageScreen> {
   static const String baseUrl = 'https://primenet-vpn.onrender.com';
-
   static const String _cacheKey = 'primenet_cached_usage_profile';
   static const String _cacheDeviceKey = 'primenet_cached_usage_device';
-
-  static const Duration _refreshInterval = Duration(seconds: 15);
 
   Map<String, dynamic>? account;
 
@@ -49,12 +46,11 @@ class _UsageScreenState extends State<UsageScreen> {
   @override
   void initState() {
     super.initState();
-
     _loadCachedUsage();
     refreshUsage();
 
     refreshTimer = Timer.periodic(
-      _refreshInterval,
+      const Duration(seconds: 15),
       (_) => refreshUsage(showLoader: false),
     );
 
@@ -67,10 +63,7 @@ class _UsageScreenState extends State<UsageScreen> {
           final speed = (downloadRate + uploadRate).toDouble();
           _graphPoints.removeAt(0);
           _graphPoints.add(speed);
-
-          if (speed > peakRate) {
-            peakRate = speed.round();
-          }
+          peakRate = math.max(peakRate, speed.round());
         });
       },
     );
@@ -84,9 +77,7 @@ class _UsageScreenState extends State<UsageScreen> {
   }
 
   Map<String, dynamic>? _asMap(dynamic value) {
-    if (value is Map) {
-      return Map<String, dynamic>.from(value);
-    }
+    if (value is Map) return Map<String, dynamic>.from(value);
     return null;
   }
 
@@ -94,13 +85,8 @@ class _UsageScreenState extends State<UsageScreen> {
     if (value is bool) return value;
     if (value is num) return value != 0;
 
-    return const {
-      'true',
-      '1',
-      'yes',
-      'enabled',
-      'active',
-    }.contains(value?.toString().trim().toLowerCase() ?? '');
+    return const {'true', '1', 'yes', 'enabled', 'active'}
+        .contains(value?.toString().trim().toLowerCase() ?? '');
   }
 
   String? _findToken(dynamic value) {
@@ -138,7 +124,6 @@ class _UsageScreenState extends State<UsageScreen> {
     if (saved != null && saved.isNotEmpty) {
       try {
         final token = _findToken(jsonDecode(saved));
-
         if (token != null && token.isNotEmpty) {
           await prefs.setString('primenet_session_token', token);
           return token;
@@ -154,9 +139,7 @@ class _UsageScreenState extends State<UsageScreen> {
       final prefs = await SharedPreferences.getInstance();
       final id = prefs.getString('primenet_device_id') ?? '';
 
-      if (id.isEmpty || prefs.getString(_cacheDeviceKey) != id) {
-        return;
-      }
+      if (id.isEmpty || prefs.getString(_cacheDeviceKey) != id) return;
 
       final saved = prefs.getString(_cacheKey);
       if (saved == null || saved.isEmpty) return;
@@ -207,31 +190,13 @@ class _UsageScreenState extends State<UsageScreen> {
         ..set('X-Device-Name', 'Android device')
         ..set('X-Device-Platform', 'Android');
 
-      final response = await request
-          .close()
-          .timeout(const Duration(seconds: 10));
+      final response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
 
-      final body = await utf8.decoder
-          .bind(response)
-          .join()
-          .timeout(const Duration(seconds: 8));
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        String message = 'Your PrimeNet session was rejected.';
-
-        try {
-          final decoded = jsonDecode(body);
-          if (decoded is Map) {
-            message = (
-              decoded['message'] ??
-              decoded['error'] ??
-              message
-            ).toString();
-          }
-        } catch (_) {}
-
-        throw _UsageSessionRejected(message);
-      }
+      final body = await utf8.decoder.bind(response).join().timeout(
+        const Duration(seconds: 8),
+      );
 
       dynamic decoded;
 
@@ -239,6 +204,17 @@ class _UsageScreenState extends State<UsageScreen> {
         decoded = jsonDecode(body);
       } catch (_) {
         throw HttpException('Invalid response from PrimeNet server.');
+      }
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        final message = decoded is Map
+            ? (decoded['message'] ??
+                    decoded['error'] ??
+                    'Your PrimeNet session was rejected.')
+                .toString()
+            : 'Your PrimeNet session was rejected.';
+
+        throw _UsageSessionRejected(message);
       }
 
       if (decoded is! Map) {
@@ -250,11 +226,12 @@ class _UsageScreenState extends State<UsageScreen> {
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           result['success'] == false) {
-        final message = result['message']?.toString() ??
-            result['error']?.toString() ??
-            'Request failed (HTTP ${response.statusCode}).';
-
-        throw HttpException(message);
+        throw HttpException(
+          (result['message'] ??
+                  result['error'] ??
+                  'Request failed (HTTP ${response.statusCode}).')
+              .toString(),
+        );
       }
 
       return result;
@@ -270,11 +247,7 @@ class _UsageScreenState extends State<UsageScreen> {
   }
 
   Map<String, dynamic>? _extractProfile(Map<String, dynamic> result) {
-    Map<String, dynamic>? profile;
-
-    final direct = _asMap(result['profile']);
-    if (direct != null) profile = direct;
-
+    Map<String, dynamic>? profile = _asMap(result['profile']);
     final data = _asMap(result['data']);
 
     if (profile == null && data != null) {
@@ -289,20 +262,15 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (profile == null) {
       for (final key in ['account', 'user', 'client']) {
-        final nested = _asMap(result[key]);
-        if (nested != null) {
-          profile = nested;
-          break;
-        }
+        profile = _asMap(result[key]);
+        if (profile != null) break;
       }
     }
 
-    profile ??= (
-      result.containsKey('traffic_used_bytes') ||
-              result.containsKey('quota_bytes')
-          ? result
-          : null
-    );
+    profile ??= result.containsKey('traffic_used_bytes') ||
+            result.containsKey('quota_bytes')
+        ? result
+        : null;
 
     if (profile == null) return null;
 
@@ -311,8 +279,8 @@ class _UsageScreenState extends State<UsageScreen> {
     final sources = <Map<String, dynamic>>[
       result,
       if (data != null) data,
-      if (data != null && data['usage'] is Map)
-        Map<String, dynamic>.from(data['usage'] as Map),
+      if (data?['usage'] is Map)
+        Map<String, dynamic>.from(data!['usage'] as Map),
       if (result['usage'] is Map)
         Map<String, dynamic>.from(result['usage'] as Map),
     ];
@@ -373,8 +341,7 @@ class _UsageScreenState extends State<UsageScreen> {
   }
 
   bool _blocked(Map<String, dynamic> profile) {
-    final status =
-        profile['status']?.toString().trim().toLowerCase() ?? '';
+    final status = profile['status']?.toString().trim().toLowerCase() ?? '';
 
     if (profile.containsKey('can_connect') &&
         !_asBool(profile['can_connect'])) {
@@ -386,7 +353,6 @@ class _UsageScreenState extends State<UsageScreen> {
 
   Future<void> refreshUsage({bool showLoader = true}) async {
     if (_refreshing) return;
-
     _refreshing = true;
 
     if (showLoader && account == null && mounted) {
@@ -407,9 +373,7 @@ class _UsageScreenState extends State<UsageScreen> {
       final token = await _loadToken(prefs);
 
       if (token == null || token.isEmpty) {
-        throw Exception(
-          'No panel session found. Activate your account first.',
-        );
+        throw Exception('No panel session found. Activate your account first.');
       }
 
       final result = await _getSession(id, token);
@@ -421,7 +385,6 @@ class _UsageScreenState extends State<UsageScreen> {
 
       if (_blocked(profile)) {
         await _clearCache(prefs);
-
         if (!mounted) return;
 
         setState(() {
@@ -436,7 +399,6 @@ class _UsageScreenState extends State<UsageScreen> {
       }
 
       await _saveCache(prefs, profile, id);
-
       if (!mounted) return;
 
       setState(() {
@@ -464,11 +426,8 @@ class _UsageScreenState extends State<UsageScreen> {
     } catch (error) {
       if (!mounted) return;
 
-      final message =
-          error.toString().replaceFirst('Exception: ', '');
-
       setState(() {
-        errorMessage = message;
+        errorMessage = error.toString().replaceFirst('Exception: ', '');
         loading = false;
       });
     } finally {
@@ -484,32 +443,26 @@ class _UsageScreenState extends State<UsageScreen> {
 
     if (value == null) return 0;
 
-    final raw = value
-        .toString()
-        .trim()
-        .toUpperCase()
-        .replaceAll(',', '');
-
+    final raw = value.toString().trim().toUpperCase().replaceAll(',', '');
     final match = RegExp(r'^([\d.]+)\s*(B|KB|MB|GB|TB)?$')
         .firstMatch(raw);
 
     if (match == null) {
       final parsed = double.tryParse(raw);
-      if (parsed == null || !parsed.isFinite || parsed < 0) {
-        return 0;
-      }
-      return parsed.round();
+      return parsed == null || !parsed.isFinite || parsed < 0
+          ? 0
+          : parsed.round();
     }
 
     final amount = double.tryParse(match.group(1)!) ?? 0;
     if (!amount.isFinite || amount < 0) return 0;
 
-    const factors = <String, double>{
-      'B': 1,
-      'KB': 1024,
-      'MB': 1048576,
-      'GB': 1073741824,
-      'TB': 1099511627776,
+    const factors = {
+      'B': 1.0,
+      'KB': 1024.0,
+      'MB': 1048576.0,
+      'GB': 1073741824.0,
+      'TB': 1099511627776.0,
     };
 
     return (amount * (factors[match.group(2) ?? 'B'] ?? 1)).round();
@@ -520,7 +473,6 @@ class _UsageScreenState extends State<UsageScreen> {
     if (bytes < 1024) return '$bytes B';
 
     const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
-
     double amount = bytes.toDouble();
     var index = -1;
 
@@ -534,21 +486,18 @@ class _UsageScreenState extends State<UsageScreen> {
 
   String _formatRate(int bytes) => '${_formatBytes(bytes)}/s';
 
-  dynamic _value(List<String> keys) {
-    if (account == null) return null;
+  int _readInt(List<String> keys) {
+    if (account == null) return 0;
 
     for (final key in keys) {
       final value = account![key];
-
       if (value != null && value.toString().isNotEmpty) {
-        return value;
+        return _bytes(value);
       }
     }
 
-    return null;
+    return 0;
   }
-
-  int _readInt(List<String> keys) => _bytes(_value(keys));
 
   void _readTrafficValues(Map<String, dynamic> profile) {
     final down = _bytes(
@@ -586,6 +535,12 @@ class _UsageScreenState extends State<UsageScreen> {
 
       peakRate = math.max(peakRate, down + up);
     });
+  }
+
+  int get _middleRate {
+    if (_graphPoints.isEmpty) return 0;
+    final total = _graphPoints.fold<double>(0, (a, b) => a + b);
+    return (total / _graphPoints.length).round();
   }
 
   void _message(String message, {bool error = false}) {
@@ -626,9 +581,7 @@ class _UsageScreenState extends State<UsageScreen> {
 
     try {
       final request = await client
-          .postUrl(
-            Uri.parse('$baseUrl/api/client/trial/activate'),
-          )
+          .postUrl(Uri.parse('$baseUrl/api/client/trial/activate'))
           .timeout(const Duration(seconds: 12));
 
       request.headers
@@ -638,64 +591,49 @@ class _UsageScreenState extends State<UsageScreen> {
         ..set('X-Device-Name', 'Android device')
         ..set('X-Device-Platform', 'Android');
 
-      request.write(
-        jsonEncode({
-          'trial_code': clean,
-          'device_id': id,
-        }),
+      request.write(jsonEncode({
+        'trial_code': clean,
+        'device_id': id,
+      }));
+
+      final response = await request.close().timeout(
+        const Duration(seconds: 15),
       );
 
-      final response = await request
-          .close()
-          .timeout(const Duration(seconds: 15));
-
-      final body = await utf8.decoder
-          .bind(response)
-          .join()
-          .timeout(const Duration(seconds: 10));
+      final body = await utf8.decoder.bind(response).join().timeout(
+        const Duration(seconds: 10),
+      );
 
       dynamic decoded;
-
       try {
         decoded = jsonDecode(body);
       } catch (_) {
-        throw Exception(
-          'Invalid activation response from PrimeNet server.',
-        );
+        throw Exception('Invalid activation response from PrimeNet server.');
       }
 
       if (decoded is! Map ||
           response.statusCode < 200 ||
           response.statusCode >= 300 ||
           decoded['success'] == false) {
-        final message = decoded is Map
-            ? (
-                decoded['message'] ??
-                decoded['error'] ??
-                'Activation failed.'
-              )
-            : 'Activation failed.';
-
-        throw Exception(message.toString());
+        throw Exception(
+          decoded is Map
+              ? (decoded['message'] ?? decoded['error'] ?? 'Activation failed.')
+                  .toString()
+              : 'Activation failed.',
+        );
       }
 
       final result = Map<String, dynamic>.from(decoded);
       final token = _findToken(result);
 
       if (token == null || token.isEmpty) {
-        throw Exception(
-          'The panel did not return a session token.',
-        );
+        throw Exception('The panel did not return a session token.');
       }
 
       await prefs.setString('primenet_trial_code', clean);
-      await prefs.setString(
-        'primenet_trial_activation',
-        jsonEncode(result),
-      );
+      await prefs.setString('primenet_trial_activation', jsonEncode(result));
       await prefs.setString('primenet_session_token', token);
       await prefs.setBool('primenet_trial_activated', true);
-
       await _clearCache(prefs);
 
       if (!mounted) return;
@@ -710,16 +648,10 @@ class _UsageScreenState extends State<UsageScreen> {
     } on TimeoutException {
       _message('Activation request timed out. Try again.', error: true);
     } catch (e) {
-      _message(
-        e.toString().replaceFirst('Exception: ', ''),
-        error: true,
-      );
+      _message(e.toString().replaceFirst('Exception: ', ''), error: true);
     } finally {
       client.close(force: true);
-
-      if (mounted) {
-        setState(() => activating = false);
-      }
+      if (mounted) setState(() => activating = false);
     }
   }
 
@@ -758,10 +690,7 @@ class _UsageScreenState extends State<UsageScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text(
-              'CANCEL',
-              style: TextStyle(color: usageMuted),
-            ),
+            child: const Text('CANCEL', style: TextStyle(color: usageMuted)),
           ),
           ElevatedButton(
             onPressed: activating
@@ -788,9 +717,7 @@ class _UsageScreenState extends State<UsageScreen> {
       decoration: BoxDecoration(
         color: const Color(0xFF081936).withValues(alpha: .72),
         borderRadius: BorderRadius.circular(25),
-        border: Border.all(
-          color: usageBlue.withValues(alpha: .35),
-        ),
+        border: Border.all(color: usageBlue.withValues(alpha: .35)),
         boxShadow: [
           BoxShadow(
             color: usageBlue.withValues(alpha: .08),
@@ -871,12 +798,20 @@ class _UsageScreenState extends State<UsageScreen> {
           const SizedBox(height: 10),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: const [
-              Text(
+            children: [
+              const Text(
                 '-40s',
                 style: TextStyle(color: usageMuted, fontSize: 12),
               ),
               Text(
+                'Mid  ${_formatRate(_middleRate)}',
+                style: const TextStyle(color: usageMuted, fontSize: 12),
+              ),
+              const Text(
+                '-20s',
+                style: TextStyle(color: usageMuted, fontSize: 12),
+              ),
+              const Text(
                 'LIVE',
                 style: TextStyle(
                   color: usageBlue,
@@ -904,9 +839,7 @@ class _UsageScreenState extends State<UsageScreen> {
         color: const Color(0xFF0A1B3A),
         borderRadius: BorderRadius.circular(19),
         border: Border.all(
-          color: usageBlue.withValues(
-            alpha: highlighted ? .75 : .32,
-          ),
+          color: usageBlue.withValues(alpha: highlighted ? .75 : .32),
           width: highlighted ? 1.2 : 1,
         ),
         boxShadow: highlighted
@@ -929,10 +862,7 @@ class _UsageScreenState extends State<UsageScreen> {
                 child: Text(
                   title,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: usageMuted,
-                    fontSize: 11,
-                  ),
+                  style: const TextStyle(color: usageMuted, fontSize: 11),
                 ),
               ),
             ],
@@ -956,10 +886,7 @@ class _UsageScreenState extends State<UsageScreen> {
             alignment: Alignment.centerLeft,
             child: Text(
               _formatBytes(total),
-              style: const TextStyle(
-                color: usageMuted,
-                fontSize: 13,
-              ),
+              style: const TextStyle(color: usageMuted, fontSize: 13),
             ),
           ),
         ],
@@ -978,9 +905,7 @@ class _UsageScreenState extends State<UsageScreen> {
       decoration: BoxDecoration(
         color: const Color(0xFF0A1A37).withValues(alpha: .9),
         borderRadius: BorderRadius.circular(21),
-        border: Border.all(
-          color: usageBlue.withValues(alpha: .23),
-        ),
+        border: Border.all(color: usageBlue.withValues(alpha: .23)),
         boxShadow: [
           BoxShadow(
             color: usageBlue.withValues(alpha: .035),
@@ -1019,10 +944,7 @@ class _UsageScreenState extends State<UsageScreen> {
             alignment: Alignment.centerLeft,
             child: Text(
               '↑ ${_formatBytes(upload)}  ↓ ${_formatBytes(download)}',
-              style: const TextStyle(
-                color: usageMuted,
-                fontSize: 11,
-              ),
+              style: const TextStyle(color: usageMuted, fontSize: 11),
             ),
           ),
         ],
@@ -1035,9 +957,7 @@ class _UsageScreenState extends State<UsageScreen> {
       decoration: BoxDecoration(
         color: const Color(0xFF07142F),
         border: Border(
-          top: BorderSide(
-            color: usageBlue.withValues(alpha: .28),
-          ),
+          top: BorderSide(color: usageBlue.withValues(alpha: .28)),
         ),
       ),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
@@ -1066,7 +986,9 @@ class _UsageScreenState extends State<UsageScreen> {
             ),
             child: Icon(
               icon,
-              color: selected ? Colors.white : usageBlue.withValues(alpha: .8),
+              color: selected
+                  ? Colors.white
+                  : usageBlue.withValues(alpha: .8),
               size: 26,
             ),
           ),
@@ -1074,7 +996,9 @@ class _UsageScreenState extends State<UsageScreen> {
           Text(
             label,
             style: TextStyle(
-              color: selected ? Colors.white : usageBlue.withValues(alpha: .8),
+              color: selected
+                  ? Colors.white
+                  : usageBlue.withValues(alpha: .8),
               fontSize: 12,
               fontWeight: selected ? FontWeight.bold : FontWeight.w500,
             ),
@@ -1153,9 +1077,7 @@ class _UsageScreenState extends State<UsageScreen> {
                     ),
                   ),
                   IconButton(
-                    onPressed: _refreshing
-                        ? null
-                        : () => refreshUsage(),
+                    onPressed: _refreshing ? null : () => refreshUsage(),
                     tooltip: 'Refresh usage',
                     icon: const Icon(
                       Icons.refresh_rounded,
@@ -1272,10 +1194,7 @@ class _UsageScreenState extends State<UsageScreen> {
                     children: [
                       const Row(
                         children: [
-                          Icon(
-                            Icons.vpn_key_rounded,
-                            color: usageCyan,
-                          ),
+                          Icon(Icons.vpn_key_rounded, color: usageCyan),
                           SizedBox(width: 10),
                           Text(
                             'Activate your account',
@@ -1299,8 +1218,7 @@ class _UsageScreenState extends State<UsageScreen> {
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton(
-                          onPressed:
-                              activating ? null : _showTrialDialog,
+                          onPressed: activating ? null : _showTrialDialog,
                           style: OutlinedButton.styleFrom(
                             foregroundColor: usageCyan,
                             side: BorderSide(
@@ -1355,7 +1273,7 @@ class _UsageGraphPainter extends CustomPainter {
 
     final gridPaint = Paint()
       ..color = const Color(0xFF18345D).withValues(alpha: .65)
-      ..strokeWidth = 0.8;
+      ..strokeWidth = .8;
 
     for (int i = 1; i <= 3; i++) {
       final y = size.height * i / 4;
@@ -1373,11 +1291,7 @@ class _UsageGraphPainter extends CustomPainter {
 
     if (points.isEmpty) return;
 
-    final maxValue = math.max(
-      1.0,
-      points.reduce(math.max),
-    );
-
+    final maxValue = math.max(1.0, points.reduce(math.max));
     final path = Path();
 
     for (int i = 0; i < points.length; i++) {
@@ -1386,8 +1300,7 @@ class _UsageGraphPainter extends CustomPainter {
           : size.width * i / (points.length - 1);
 
       final normalized = points[i] / maxValue;
-      final y = size.height - 5 -
-          (normalized * size.height * .22);
+      final y = size.height - 5 - normalized * size.height * .22;
 
       if (i == 0) {
         path.moveTo(x, y);
